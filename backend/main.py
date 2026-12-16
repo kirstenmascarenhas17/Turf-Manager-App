@@ -1,9 +1,11 @@
+import csv
+import io
 import gateway
 import os
 import re
 import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from time import time
 from typing import Annotated, Literal
@@ -314,6 +316,53 @@ def owner_slots(turf_owner: Annotated[str | None, Cookie()] = None):
 
 
 Session = Annotated[str | None, Cookie()]
+
+
+@app.get("/api/owner/report")
+def report(turf_owner: Session = None, download: bool = False):
+    venue = require_owner(turf_owner)
+    start = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=27)
+    stop = start + timedelta(days=35)
+    with engine.connect() as db:
+        calendar = db.execute(select(slots).where(
+            slots.c.court_id.in_(pitch_ids(venue)), slots.c.starts >= start.timestamp(),
+            slots.c.starts < stop.timestamp()
+        ).order_by(slots.c.starts)).all()
+        buckets = {}
+        slot_keys = {}
+        for slot in calendar:
+            moment = datetime.fromtimestamp(slot.starts, IST)
+            key = (moment.strftime("%a"), moment.strftime("%H:%M"))
+            slot_keys[slot.id] = key
+            row = buckets.setdefault(key, dict(day=key[0], hour=key[1], slots=0, booked=0,
+                                               cancelled=0, no_shows=0, net_paise=0))
+            row["slots"] += 1
+        for booking in db.execute(select(bookings).where(bookings.c.slot_id.in_(list(slot_keys)))):
+            row = buckets[slot_keys[booking.slot_id]]
+            if booking.status == "blocked":
+                row["slots"] -= 1
+            elif booking.status in ("confirmed", "completed", "no_show"):
+                row["booked"] += 1
+                row["no_shows"] += int(booking.status == "no_show")
+            elif booking.status == "cancelled" and booking.total:
+                row["cancelled"] += 1
+        for entry in db.execute(select(ledger, bookings.c.slot_id).join(bookings).where(
+            bookings.c.slot_id.in_(list(slot_keys))
+        )).mappings():
+            buckets[slot_keys[entry["slot_id"]]]["net_paise"] += net_amount(entry)
+    rows = list(buckets.values())
+    for row in rows:
+        row["occupancy_pct"] = round(100 * row["booked"] / row["slots"], 1) if row["slots"] else 0
+    if not download:
+        return rows
+    output = io.StringIO()
+    writer = csv.DictWriter(output, fieldnames=["day", "hour", "slots", "booked", "occupancy_pct",
+                                               "cancelled", "no_shows", "net_paise"])
+    writer.writeheader()
+    writer.writerows(rows)
+    return Response(output.getvalue(), media_type="text/csv", headers={
+        "Content-Disposition": 'attachment; filename="turf-demo-revenue.csv"'
+    })
 
 
 @app.get("/api/owner/activity")
