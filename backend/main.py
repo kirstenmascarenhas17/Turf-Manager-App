@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import and_, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from store import IST, bookings, courts, engine, ledger, metadata, players, seed, slots, transaction
+from store import IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Key = Annotated[str, StringConstraints(min_length=16, max_length=80)]
@@ -32,7 +32,7 @@ def now():
 @asynccontextmanager
 async def lifespan(_):
     if engine.dialect.name == "sqlite":
-        metadata.create_all(engine)
+        prepare_sqlite()
     with transaction() as connection:
         seed(connection)
     yield

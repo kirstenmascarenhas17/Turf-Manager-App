@@ -9,7 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from sqlalchemy import update
+from sqlalchemy import insert, select, update
+from sqlalchemy.exc import DBAPIError
 
 test_directory = None
 if not os.getenv("DATABASE_URL"):
@@ -17,7 +18,7 @@ if not os.getenv("DATABASE_URL"):
     os.environ["DATABASE_URL"] = "sqlite:///" + (test_directory.name.replace(chr(92), "/")) + "/turf.sqlite3"
 
 from main import app
-from store import bookings, engine, transaction
+from store import bookings, engine, ledger, transaction
 
 
 def key():
@@ -155,6 +156,19 @@ class BookingFlow(unittest.TestCase):
         refreshed = next(row for row in self.call("/owner/slots", headers=owner)[1] if row["id"] == slot["id"])
         self.assertEqual(refreshed["price"], rupees * 100)
         self.assertEqual(refreshed["booking_total"], slot["price"])
+
+    def test_storage_rejects_overlaps_and_ledger_mutation(self):
+        slot, path, _ = self.create_game()
+        with self.assertRaises(DBAPIError), transaction() as connection:
+            connection.execute(insert(bookings).values(
+                slot_id=slot["id"], court_id=slot["court_id"],
+                starts=slot["starts"] + 60, ends=slot["ends"] + 60,
+                status="confirmed", organizer="Second organizer", total=slot["price"],
+                advance=0, share_token=key(), manager_token=key(),
+            ))
+        with self.assertRaises(DBAPIError), transaction() as connection:
+            booking_id = connection.scalar(select(bookings.c.id).where(bookings.c.share_token == path.rsplit("/", 1)[1]))
+            connection.execute(update(ledger).where(ledger.c.booking_id == booking_id).values(amount=1))
 
     def test_hold_expiry_frees_slot(self):
         slot = self.available_slot()

@@ -91,6 +91,36 @@ def transaction():
             connection.commit()
 
 
+def prepare_sqlite():
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        for action in ("INSERT", "UPDATE"):
+            connection.exec_driver_sql(f"""
+                CREATE TRIGGER IF NOT EXISTS active_court_booking_{action.lower()}
+                BEFORE {action} ON bookings
+                WHEN NEW.status IN ('held', 'confirmed', 'blocked')
+                BEGIN
+                    SELECT RAISE(ABORT, 'Overlapping active court booking')
+                    WHERE EXISTS (
+                        SELECT 1 FROM bookings
+                        WHERE status IN ('held', 'confirmed', 'blocked')
+                          AND court_id = NEW.court_id
+                          AND id != NEW.id
+                          AND starts < NEW.ends
+                          AND ends > NEW.starts
+                    );
+                END
+            """)
+        for action in ("UPDATE", "DELETE"):
+            connection.exec_driver_sql(f"""
+                CREATE TRIGGER IF NOT EXISTS append_only_ledger_{action.lower()}
+                BEFORE {action} ON ledger
+                BEGIN
+                    SELECT RAISE(ABORT, 'Ledger entries are append-only');
+                END
+            """)
+
+
 def seed(connection):
     if connection.dialect.name == 'postgresql':
         from sqlalchemy.dialects.postgresql import insert as upsert
