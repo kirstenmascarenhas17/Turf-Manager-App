@@ -29,7 +29,7 @@ def record(browser):
     player.get_by_label("Display name").fill("Alex")
     player.locator(".button-row button").first.click()
     player.get_by_role("button", name="Pay", exact=False).click()
-    expect(player.locator(".receipt dd").last).to_contain_text("0")
+    expect(player.get_by_role("button", name="Pay", exact=False)).to_have_count(0)
     expect(page.get_by_role("cell", name="Alex")).to_be_visible(timeout=12000)
     page.get_by_text("Owner desk").click()
     page.get_by_label("Local demo PIN").fill("246810")

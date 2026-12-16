@@ -111,6 +111,10 @@ function BookingForm({ slot, onClose }) {
     }
   }
 
+  useEffect(() => {
+    document.querySelector('.booking-form')?.scrollIntoView({ block: 'nearest' })
+  }, [])
+
   return <section className="card booking-form" aria-label="Reserve your slot">
     <div className="card-heading"><div><p className="kicker">Your selection</p><h2>{slot.pitch} · {localTime(slot.starts)}</h2></div>
       <button className="quiet" onClick={onClose}>Clear</button></div>
@@ -199,6 +203,7 @@ function GamePage({ gameKey }) {
   const [copied, setCopied] = useState(false)
   const [remaining, setRemaining] = useState(0)
   const [eventKey, setEventKey] = useState(newKey)
+  const [pending, setPending] = useState(null)
 
   const reload = useCallback(async (signal) => {
     const headers = {}
@@ -257,7 +262,10 @@ function GamePage({ gameKey }) {
       })
       if (order) {
         await openTestCheckout(order, (submitted) => {
-          if (submitted) setEventKey(newKey())
+          if (submitted) {
+            setPending(game.received)
+            setEventKey(newKey())
+          }
           reload()
         })
         return
@@ -287,12 +295,13 @@ function GamePage({ gameKey }) {
       <Badge status={game.status}/>
     </section>
     <Notice error>{error || loadError}</Notice>
+    {pending === game.received && <Notice>Awaiting the signed payment confirmation. This page refreshes automatically.</Notice>}
     {game.status === 'held' ? <section className="card narrow">
       <div className="card-heading"><h2>Advance checkout</h2><span className="clock">{minutes}:{seconds}</span></div>
       <p className="muted">Your pitch is held for up to 10 minutes.</p>
       <dl className="receipt"><div><dt>Pitch total</dt><dd>{money(game.total)}</dd></div><div><dt>Advance due now</dt><dd>{money(game.advance)}</dd></div></dl>
       <p className="input-help">{game.gateway ? 'Razorpay test mode. Confirmation follows the signed payment event.' : 'Simulated payment. No money will move.'}</p>
-      <button className="primary" onClick={() => pay(game.advance, true)} disabled={busy || !remaining}>{game.gateway ? 'Open test checkout' : 'Pay demo advance'} <span aria-hidden="true">→</span></button>
+      <button className="primary" onClick={() => pay(game.advance, true)} disabled={busy || !remaining || pending === game.received}>{game.gateway ? 'Open test checkout' : 'Pay demo advance'} <span aria-hidden="true">→</span></button>
     </section> : game.status === 'expired' ? <section className="card narrow"><h2>Your hold expired</h2>
       <p className="muted">Choose an open slot to start again.</p><a href="/" className="primary">Find a slot</a></section> : <>
       <div className="stat-grid">
@@ -311,7 +320,7 @@ function GamePage({ gameKey }) {
           {game.player && <dl className="receipt"><div><dt>Your share</dt><dd>{money(game.player.share)}</dd></div>
             <div><dt>Paid</dt><dd>{money(game.player.paid)}</dd></div>
             <div><dt>{game.player.balance < 0 ? 'Credit' : 'Amount due'}</dt><dd>{money(Math.abs(game.player.balance))}</dd></div></dl>}
-          {isOpen && game.player?.balance > 0 && <button className="primary" disabled={busy}
+          {isOpen && game.player?.balance > 0 && <button className="primary" disabled={busy || pending === game.received}
             onClick={() => pay(game.player.balance)}>Pay {money(game.player.balance)} {game.gateway ? 'in test mode' : 'in demo'}</button>}
           <p className="input-help">Shares update as players RSVP. Any overpayment appears as a credit.</p>
         </section>
@@ -341,6 +350,7 @@ function OwnerPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [history, setHistory] = useState(null)
+  const [hosted, setHosted] = useState(true)
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
   const [manual, setManual] = useState(null)
@@ -359,6 +369,8 @@ function OwnerPage() {
 
   useEffect(() => {
     const controller = new AbortController()
+    api('/health', { signal: controller.signal }).then((data) => setHosted(data.mode === 'hosted-demo'))
+      .catch((problem) => { if (problem.name !== 'AbortError') setError(problem.message) })
     const first = window.setTimeout(() => load(controller.signal), 0)
     return () => { controller.abort(); window.clearTimeout(first) }
   }, [load])
@@ -406,10 +418,10 @@ function OwnerPage() {
   if (!rows) return <section className="card narrow owner-login">
     <p className="kicker">{venueName}</p><h1>Owner desk</h1>
     <form onSubmit={login}>
-      <label>Owner email<input type="email" value={email} autoComplete="username" onChange={(e) => setEmail(e.target.value)}/></label>
-      {email ? <label>Password<input type="password" value={password} autoComplete="current-password" required onChange={(e) => setPassword(e.target.value)}/></label> :
+      <label>Owner email<input type="email" required={hosted} value={email} autoComplete="username" onChange={(e) => setEmail(e.target.value)}/></label>
+      {email || hosted ? <label>Password<input type="password" value={password} autoComplete="current-password" required onChange={(e) => setPassword(e.target.value)}/></label> :
         <label>Local demo PIN<input value={pin} type="password" inputMode="numeric" onChange={(e) => setPin(e.target.value)} required/></label>}
-      <p className="input-help">Use your owner email or leave it empty for the local demo PIN 246810.</p><Notice error>{error}</Notice>
+      {!hosted && <p className="input-help">Use your owner email or leave it empty for the local demo PIN 246810.</p>}<Notice error>{error}</Notice>
       <button className="primary">Open owner desk <span aria-hidden="true">→</span></button></form>
   </section>
 
