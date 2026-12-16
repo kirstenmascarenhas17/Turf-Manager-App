@@ -93,6 +93,10 @@ class BookingFlow(unittest.TestCase):
             self.assertIn('id="root"', html)
         _, manifest, _ = self.call("/manifest.webmanifest", web=True)
         self.assertEqual(json.loads(manifest)["name"], "Turf Manager")
+        _, worker, _ = self.call("/sw.js", web=True)
+        self.assertIn("addEventListener", worker)
+        _, offline, _ = self.call("/offline.html", web=True)
+        self.assertIn("Reconnect", offline)
 
     def test_concurrent_holds_and_idempotent_retry(self):
         slot = self.available_slot()
