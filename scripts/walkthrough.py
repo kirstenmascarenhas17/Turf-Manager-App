@@ -1,0 +1,53 @@
+"""Record a browser walkthrough against a disposable local demo."""
+from pathlib import Path
+from playwright.sync_api import expect, sync_playwright
+
+BASE = "http://127.0.0.1:8790"
+OUTPUT = Path("walkthrough")
+
+
+def record(browser):
+    context = browser.new_context(
+        viewport={"width": 1280, "height": 900},
+        record_video_dir=str(OUTPUT),
+        record_video_size={"width": 1280, "height": 900},
+    )
+    page = context.new_page()
+    page.goto(BASE, wait_until="domcontentloaded")
+    page.locator(".day").nth(1).click()
+    page.locator(".time:enabled").first.click()
+    page.get_by_label("Organizer name").fill("Sam")
+    page.get_by_label("Mobile number").fill("9000000000")
+    page.get_by_label("Verification code").fill("123456")
+    page.get_by_text("Hold slot and continue").click()
+    page.get_by_text("Pay demo advance").click()
+    expect(page.get_by_role("heading", name="Share the game")).to_be_visible()
+    link = page.get_by_label("Game link").input_value()
+    mobile = browser.new_context(viewport={"width": 390, "height": 844}, record_video_dir=str(OUTPUT))
+    player = mobile.new_page()
+    player.goto(link, wait_until="domcontentloaded")
+    player.get_by_label("Display name").fill("Alex")
+    player.locator(".button-row button").first.click()
+    player.get_by_role("button", name="Pay", exact=False).click()
+    expect(player.locator(".receipt dd").last).to_contain_text("0")
+    expect(page.get_by_role("cell", name="Alex")).to_be_visible(timeout=12000)
+    page.get_by_text("Owner desk").click()
+    page.get_by_label("Local demo PIN").fill("246810")
+    page.get_by_text("Open owner desk").click()
+    page.locator(".day").nth(1).click()
+    expect(page.get_by_role("cell", name="Sam", exact=True)).to_be_visible()
+    page.get_by_text("View reminders and payments").click()
+    expect(page.get_by_text("Reminder previews")).to_be_visible()
+    mobile.close()
+    context.close()
+    page.video.save_as(OUTPUT / "organizer-owner.webm")
+    player.video.save_as(OUTPUT / "player.webm")
+
+
+if __name__ == "__main__":
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            record(browser)
+        finally:
+            browser.close()
