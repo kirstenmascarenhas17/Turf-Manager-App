@@ -11,11 +11,11 @@ from fastapi import Cookie, FastAPI, Header, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import and_, insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from owners import VENUES, login, pitch_ids, require_owner, revoke
-from store import IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
+from store import policies, rules, IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Key = Annotated[str, StringConstraints(min_length=16, max_length=80)]
@@ -68,6 +68,8 @@ class Payment(BaseModel):
 
 
 class PitchPrice(BaseModel):
+    evening_rupees: int | None = Field(default=None, ge=100, le=50000)
+    free_hours: int = Field(default=24, ge=0, le=168)
     hourly_rupees: Annotated[int, Field(ge=100, le=50000)]
 
 
@@ -152,6 +154,15 @@ def split_shares(total, participant_ids):
     }
 
 
+def cancellation_window(connection, booking):
+    hours = connection.scalar(select(policies.c.free_hours).where(policies.c.booking_id == booking["id"]))
+    return 24 if hours is None else hours
+
+
+def net_amount(entry):
+    return -entry["amount"] if entry["kind"] == "refund" else entry["amount"]
+
+
 def game_view(connection, booking, manager=None, viewer=None):
     managing = equal_secret(manager, booking["manager_token"])
     if booking["status"] in ("held", "expired", "blocked") and not managing:
@@ -166,7 +177,7 @@ def game_view(connection, booking, manager=None, viewer=None):
     balances = {}
     for entry in entries:
         player_id = entry["player_id"]
-        balances[player_id] = balances.get(player_id, 0) + entry["amount"]
+        balances[player_id] = balances.get(player_id, 0) + net_amount(entry)
 
     def public_player(player):
         player_id = player["id"]
@@ -184,8 +195,9 @@ def game_view(connection, booking, manager=None, viewer=None):
         "venue": next(name for name, ids in VENUES.values() if court["id"] in ids),
         "key": booking["share_token"], "status": booking["status"], "starts": booking["starts"],
         "ends": booking["ends"], "expires": booking["expires"], "pitch": court["name"],
+        "free_hours": cancellation_window(connection, booking),
         "capacity": court["capacity"], "total": booking["total"], "advance": booking["advance"],
-        "received": sum(entry["amount"] for entry in entries),
+        "received": sum(net_amount(entry) for entry in entries),
         "unassigned_credit": balances.get(None, 0) if managing else None,
         "count": len(confirmed), "manage": managing,
         "rsvp_open": booking["status"] == "confirmed" and booking["starts"] > now(),
@@ -195,12 +207,23 @@ def game_view(connection, booking, manager=None, viewer=None):
     }
 
 
+def quote(court, start, rule):
+    evening = rule.evening_price if rule else None
+    peak = datetime.fromtimestamp(start, IST).hour >= 18
+    return {
+        "base_price": court["price"], "evening_price": evening,
+        "price": evening if peak and evening else court["price"],
+        "free_hours": rule.free_hours if rule else 24,
+    }
+
+
 def slot_views(connection, venue, owner=False):
     rows = connection.execute(
         select(slots, courts.c.name.label("pitch"), courts.c.price, courts.c.capacity)
         .join(courts, courts.c.id == slots.c.court_id)
         .where(courts.c.id.in_(pitch_ids(venue))).order_by(slots.c.starts, courts.c.id)
     ).mappings().all()
+    settings = {row.court_id: row for row in connection.execute(select(rules))}
     current = now()
     active = connection.execute(
         select(bookings).where(
@@ -212,12 +235,12 @@ def slot_views(connection, venue, owner=False):
     totals = {}
     if owner:
         for item in connection.execute(select(ledger)).mappings():
-            totals[item["booking_id"]] = totals.get(item["booking_id"], 0) + item["amount"]
+            totals[item["booking_id"]] = totals.get(item["booking_id"], 0) + net_amount(item)
     response = []
     for row in rows:
         booking = by_slot.get(row["id"])
         status = booking["status"] if booking else ("past" if row["starts"] <= current else "open")
-        item = {**row, "venue": VENUES[venue][0], "status": status, "ended": row["ends"] <= current}
+        item = {**row, **quote(row, row["starts"], settings.get(row["court_id"])), "venue": VENUES[venue][0], "status": status, "ended": row["ends"] <= current}
         if owner and booking:
             item.update(
                 booking_total=booking["total"], received=totals.get(booking["id"], 0),
@@ -268,14 +291,25 @@ def set_pitch_price(court_id: int, body: PitchPrice, turf_owner: Annotated[str |
         )
         if changed.rowcount != 1:
             fail(404, "Pitch not found.")
+        connection.execute(delete(rules).where(rules.c.court_id == court_id))
+        connection.execute(insert(rules).values(
+            court_id=court_id, evening_price=body.evening_rupees * 100 if body.evening_rupees else None,
+            free_hours=body.free_hours,
+        ))
 
 
 def create_booking(connection, slot, status, organizer, **values):
-    return insert_id(
-        connection, bookings, slot_id=slot["id"], court_id=slot["court_id"],
+    court = get_court(connection, slot["court_id"])
+    rule = connection.execute(select(rules).where(rules.c.court_id == court["id"])).first()
+    rate = quote(court, slot["starts"], rule)
+    total = 0 if status == "blocked" else rate["price"]
+    booking_id = insert_id(
+        connection, bookings, total=total, advance=total // 4 if status == "held" else 0, slot_id=slot["id"], court_id=slot["court_id"],
         starts=slot["starts"], ends=slot["ends"], status=status, organizer=organizer,
         share_token=token(), manager_token=token(), **values,
     )
+    connection.execute(insert(policies).values(booking_id=booking_id, free_hours=rate["free_hours"]))
+    return booking_id
 
 
 @app.post("/api/owner/slots/{slot_id}", status_code=204)
@@ -290,13 +324,12 @@ def change_slot(slot_id: int, body: SlotChange, turf_owner: Annotated[str | None
         if body.action in ("block", "manual"):
             if existing or slot["starts"] <= now():
                 fail(409, "Only future open slots can be changed.")
-            court = get_court(connection, slot["court_id"])
             if body.action == "manual" and not body.organizer:
                 fail(422, "Enter an organizer name for a manual booking.")
             is_block = body.action == "block"
             create_booking(
                 connection, slot, "blocked" if is_block else "confirmed",
-                body.organizer or "Owner block", total=0 if is_block else court["price"], advance=0,
+                body.organizer or "Owner block",
             )
             return
         allowed_status, new_status = {
@@ -309,6 +342,14 @@ def change_slot(slot_id: int, body: SlotChange, turf_owner: Annotated[str | None
             fail(409, "That action is no longer available for this slot.")
         if body.action in ("complete", "no_show") and slot["ends"] > now():
             fail(409, "This session has not ended yet.")
+        if body.action == "cancel":
+            if existing["starts"] <= now():
+                fail(409, "Kick-off has passed.")
+            free = existing["starts"] - now() >= 3600 * cancellation_window(connection, existing)
+            for entry in received(connection, existing["id"]):
+                if entry["kind"] == "share" or (free and entry["kind"] == "advance"):
+                    insert_id(connection, ledger, booking_id=existing["id"], player_id=entry["player_id"],
+                              kind="refund", amount=entry["amount"], event_key="refund-" + str(entry["id"]))
         connection.execute(update(bookings).where(bookings.c.id == existing["id"]).values(status=new_status))
 
 
@@ -329,10 +370,9 @@ def reserve(body: Reservation):
                 return {"key": previous["share_token"], "manager": previous["manager_token"]}
             if slot["starts"] <= now() or slot_booking(connection, body.slot_id):
                 fail(409, "This slot is no longer open. Choose another time.")
-            court = get_court(connection, slot["court_id"])
             booking_id = create_booking(
-                connection, slot, "held", body.name, total=court["price"],
-                advance=court["price"] // 4, expires=now() + HOLD_SECONDS, request_key=body.request_key,
+                connection, slot, "held", body.name,
+                expires=now() + HOLD_SECONDS, request_key=body.request_key,
             )
             if body.playing:
                 insert_id(connection, players, booking_id=booking_id, name=body.name,
