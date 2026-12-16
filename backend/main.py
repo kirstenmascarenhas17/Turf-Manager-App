@@ -16,10 +16,10 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from roster import vacancies, update_queue
-from store import arrivals, invites, series
+from store import activity, arrivals, invites, series
 from worker import schedule
 from store import gateway_events, orders, reminders
-from owners import VENUES, login, pitch_ids, require_owner, revoke
+from owners import audit, identity, VENUES, login, pitch_ids, require_owner, revoke
 from store import policies, rules, IST, bookings, courts, engine, ledger, players, prepare_sqlite, ensure_calendar, slots, transaction
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
@@ -300,10 +300,59 @@ def owner_logout(response: Response, turf_owner: Annotated[str | None, Cookie()]
 
 @app.get("/api/owner/slots")
 def owner_slots(turf_owner: Annotated[str | None, Cookie()] = None):
-    venue = require_owner(turf_owner)
+    user = identity(turf_owner)
+    venue = user.venue
     ensure_calendar(datetime.now(IST).date())
     with engine.connect() as connection:
-        return slot_views(connection, venue, owner=True)
+        rows = slot_views(connection, venue, owner=True)
+        for row in rows:
+            row["role"] = user.role
+            if user.role == "staff":
+                row.pop("received", None)
+                row.pop("booking_total", None)
+        return rows
+
+
+Session = Annotated[str | None, Cookie()]
+
+
+@app.get("/api/owner/activity")
+def activity_log(turf_owner: Session = None):
+    venue = require_owner(turf_owner)
+    with engine.connect() as db:
+        return [dict(row) for row in db.execute(select(activity).where(
+            activity.c.venue == venue
+        ).order_by(activity.c.id.desc()).limit(100)).mappings()]
+
+
+@app.get("/api/checkin/{key}")
+def attendance(key: str, turf_owner: Session = None):
+    user = identity(turf_owner)
+    with engine.connect() as db:
+        booking = get_booking(db, key)
+        if booking["court_id"] not in pitch_ids(user.venue):
+            fail(404, "Game not found.")
+        rows = db.execute(select(players.c.id, players.c.name, arrivals.c.created).outerjoin(arrivals).where(
+            players.c.booking_id == booking["id"], players.c.status == "in"
+        ).order_by(players.c.id))
+        return {"pitch": get_court(db, booking["court_id"])["name"], "starts": booking["starts"],
+                "status": booking["status"], "players": [dict(row) for row in rows.mappings()]}
+
+
+@app.post("/api/checkin/{key}/{player_id}", status_code=204)
+def arrive(key: str, player_id: int, turf_owner: Session = None):
+    user = identity(turf_owner)
+    with transaction() as db:
+        booking = lock_booking(db, key)
+        if booking["court_id"] not in pitch_ids(user.venue):
+            fail(404, "Game not found.")
+        if booking["status"] != "confirmed" or booking["ends"] <= now():
+            fail(409, "Check-in is closed.")
+        player = one(db, select(players).where(players.c.id == player_id,
+                     players.c.booking_id == booking["id"], players.c.status == "in"), "Player not found.")
+        if not db.scalar(select(arrivals.c.created).where(arrivals.c.player_id == player_id)):
+            db.execute(insert(arrivals).values(player_id=player_id, created=now()))
+            audit(db, user, f"Checked in {player['name']} · slot {booking['slot_id']}")
 
 
 @app.get("/api/owner/reminders")
@@ -320,7 +369,9 @@ def reminder_log(turf_owner: Annotated[str | None, Cookie()] = None):
 @app.post("/api/owner/pitches/{court_id}/price", status_code=204)
 def set_pitch_price(court_id: int, body: PitchPrice, turf_owner: Annotated[str | None, Cookie()] = None):
     venue = require_owner(turf_owner)
+    user = identity(turf_owner)
     with transaction() as connection:
+        audit(connection, user, f"Pitch {court_id} · rate ₹{body.hourly_rupees}, evening ₹{body.evening_rupees or body.hourly_rupees}, cutoff {body.free_hours}h")
         changed = connection.execute(
             update(courts).where(courts.c.id == court_id, courts.c.id.in_(pitch_ids(venue))).values(price=body.hourly_rupees * 100)
         )
@@ -351,8 +402,12 @@ def create_booking(connection, slot, status, organizer, **values):
 
 @app.post("/api/owner/slots/{slot_id}", status_code=204)
 def change_slot(slot_id: int, body: SlotChange, turf_owner: Annotated[str | None, Cookie()] = None):
-    venue = require_owner(turf_owner)
+    user = identity(turf_owner)
+    venue = user.venue
+    if user.role == "staff" and body.action not in ("manual", "complete", "no_show"):
+        fail(403, "Only owners can block or cancel slots.")
     with transaction() as connection:
+        audit(connection, user, f"{body.action} · slot {slot_id}")
         slot = lock_slot(connection, slot_id)
         if slot["court_id"] not in pitch_ids(venue):
             fail(404, "Slot not found.")
@@ -579,8 +634,8 @@ def rsvp(share_token: str, body: RSVP):
                       token=player_token, status=body.status, organizer=0)
         player_id = connection.scalar(select(players.c.id).where(players.c.token == player_token))
         update_queue(connection, player_id, body.status, offers)
-        if body.status != "in":
-            connection.execute(delete(arrivals).where(arrivals.c.player_id == player_id))
+        if body.status != "in" and connection.scalar(select(arrivals.c.created).where(arrivals.c.player_id == player_id)):
+            fail(409, "Already checked in.")
         vacancies(connection, booking, court["capacity"], now())
         return {"player_token": player_token}
 
