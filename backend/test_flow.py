@@ -94,6 +94,58 @@ class BookingFlow(unittest.TestCase):
         self.assertIsNone(self.call("/player/me", headers=first)[1])
         self.assertIsNotNone(self.call("/player/me", headers=second)[1])
 
+    def test_match_intelligence(self):
+        from datetime import datetime
+        from store import IST
+        credentials = dict(username=key(), password=key(), name="Organizer")
+        cookie = self.call("/player/register", credentials, expected=204)[2]["set-cookie"].split(";")[0]
+        auth = {"cookie": cookie}
+        slot = self.available_slot()
+        date = datetime.fromtimestamp(slot["starts"], IST).date().isoformat()
+        picks = self.call("/suggestions?date="+date+"&size=11", headers=auth)[1]["picks"]
+        self.assertTrue(picks)
+        self.assertTrue(all(p["capacity"] >= 11 and p["status"] == "open" for p in picks))
+        self.assertFalse(self.call("/suggestions?date="+date+"&budget=1")[1]["picks"])
+        booking = self.call("/reservations", self.booking_payload(slot), auth)[1]
+        game = "/games/" + booking["key"]
+        manager = {"X-Game-Manager": booking["manager"]}
+        self.call(game+"/payments", dict(event_key=key(), expected_amount=slot["price"]//4), manager, expected=204)
+        token = self.call(game+"/rsvp", dict(name="Sam", status="in"))[1]["player_token"]
+        guest = {"X-Game-Player": token}
+        self.call(game+"/coach", expected=403)
+        data = self.call(game+"/coach", headers=manager)[1]
+        self.assertEqual(sorted(sum(data["teams"], [])), ["Organizer", "Sam"])
+        self.assertFalse(self.call(game+"/coach", headers=guest)[1]["teams"])
+        vote = {"slots": [data["options"][2]["id"]]}
+        for headers in (manager, guest, guest):
+            self.call(game+"/availability", vote, headers, expected=204)
+        self.assertEqual(self.call(game+"/coach", headers=guest)[1]["options"][0]["votes"], 2)
+        self.call(game+"/availability", dict(slots=[slot["id"]]), guest, expected=409)
+        result = dict(home=3, away=1)
+        self.call(game+"/result", result, manager, expected=409)
+        with patch("main.now", return_value=slot["ends"]+1):
+            people = self.call(game+"/coach", headers=manager)[1]["summary"]["players"]
+            self.call(game+"/result", result, guest, expected=403)
+            self.call(game+"/result", dict(result, stars={"-1": 4}), manager, expected=422)
+            self.call(game+"/result", dict(result, stars={str(people[0]["id"]): 5}), manager, expected=204)
+            summary = self.call(game+"/coach", headers=guest)[1]["summary"]
+            self.assertEqual(summary["score"], [3, 1])
+            self.assertNotIn("players", summary)
+            self.assertEqual(self.call("/suggestions?date="+date, headers=auth)[1]["history"], 1)
+        self.call("/owner/forecast", expected=401)
+        h = self.call("/owner/login", {"pin": os.getenv("TURF_OWNER_PIN", "246810")}, expected=204)[2]
+        with patch("main.now", return_value=slot["ends"]+86400*8):
+            forecast = self.call("/owner/forecast", headers={"cookie":h["set-cookie"].split(";")[0]})[1]
+            self.assertGreater(forecast["history"], 8)
+            self.assertTrue(forecast["secured"] <= forecast["expected"] <= forecast["upcoming"])
+
+    def test_balanced_skill(self):
+        from intelligence import teams
+        roster = [dict(name=str(i), skill=i, role="Any") for i in (1, 2, 4, 5)]
+        sides = teams(roster)
+        self.assertEqual([sum(map(int, side)) for side in sides], [6, 6])
+
+
     def available_slot(self):
         _, slots, _ = self.call("/slots")
         return next(slot for slot in slots if slot["status"] == "open")

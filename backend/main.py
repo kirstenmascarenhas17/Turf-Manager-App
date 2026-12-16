@@ -1,4 +1,6 @@
 import accounts
+import intelligence
+from store import availability, ratings, results
 import csv
 import io
 import gateway
@@ -836,6 +838,109 @@ def recording(name: str):
     if name not in clips():
         fail(404, "Recording unavailable.")
     return FileResponse(recordings / f"{name}.webm", media_type="video/webm")
+
+
+@app.get("/api/suggestions")
+def suggestions(date: str, size: int = 10, hour: int = 19, budget: int = 0, cookie: accounts.Session = None):
+    if not 1 <= size <= 12 or not 0 <= hour <= 23 or budget < 0:
+        fail(422, "Check player count, time and budget.")
+    ensure_calendar(datetime.now(IST).date())
+    with engine.connect() as db:
+        uid = accounts.current(db, cookie)
+        history = []
+        if uid:
+            history = [(court, datetime.fromtimestamp(start, IST)) for court, start in db.execute(
+                select(bookings.c.court_id, bookings.c.starts).select_from(bookings.join(accounts.memberships, bookings.c.id == accounts.memberships.c.booking_id))
+                .outerjoin(players, players.c.id == accounts.memberships.c.player_id)
+                .where(accounts.memberships.c.profile_id == uid, bookings.c.ends <= now(),
+                       bookings.c.status.in_(["confirmed", "completed"]),
+                       (accounts.memberships.c.managing == 1) | (players.c.status == "in"))
+                .order_by(bookings.c.starts.desc()).limit(30))]
+        options = [dict(s, venue_key=venue) for venue in VENUES for s in slot_views(db, venue)
+                   if datetime.fromtimestamp(s["starts"], IST).date().isoformat() == date]
+        return dict(history=len(history), picks=intelligence.recommend(options, history, size, hour, budget))
+
+
+@app.get("/api/owner/forecast")
+def owner_forecast(turf_owner: Session = None):
+    venue = require_owner(turf_owner)
+    ensure_calendar(datetime.now(IST).date())
+    with engine.connect() as db:
+        return intelligence.forecast(db, pitch_ids(venue), now())
+
+
+ManagerKey = Annotated[str | None, Header(alias="X-Game-Manager")]
+PlayerKey = Annotated[str | None, Header(alias="X-Game-Player")]
+
+
+def confirmed_player(db, booking, viewer, manager):
+    if viewer:
+        return db.scalar(select(players.c.id).where(players.c.booking_id == booking["id"],
+                          players.c.token == viewer, players.c.status == "in"))
+    if manager:
+        return db.scalar(select(players.c.id).where(players.c.booking_id == booking["id"],
+                          players.c.organizer == 1, players.c.status == "in"))
+
+
+@app.get("/api/games/{key}/coach")
+def coach(key: str, manager: ManagerKey = None, viewer: PlayerKey = None):
+    ensure_calendar(datetime.now(IST).date())
+    with engine.connect() as db:
+        booking = get_booking(db, key)
+        managing = equal_secret(manager, booking["manager_token"])
+        player = confirmed_player(db, booking, viewer, managing)
+        if not (player or managing) or booking["status"] not in ("confirmed", "completed"):
+            fail(403, "Only confirmed players and the organizer can open this panel.")
+        roster = intelligence.squad(db, booking)
+        ended = booking["ends"] <= now()
+        return dict(count=len(roster), can_vote=bool(player),
+                    teams=intelligence.teams(roster) if managing and not ended else [],
+                    experienced=sum(bool(p["samples"]) for p in roster) if managing else None,
+                    summary=intelligence.review(db, booking, roster, managing) if ended else None,
+                    options=intelligence.candidates(db, booking, roster, player, now()))
+
+
+class Vote(BaseModel):
+    slots: list[int] = Field(max_length=300)
+
+
+@app.post("/api/games/{key}/availability", status_code=204)
+def vote(key: str, body: Vote, manager: ManagerKey = None, viewer: PlayerKey = None):
+    with transaction() as db:
+        booking = lock_booking(db, key)
+        player = confirmed_player(db, booking, viewer, equal_secret(manager, booking["manager_token"]))
+        if not player or booking["status"] not in ("confirmed", "completed"):
+            fail(403, "A confirmed player is required.")
+        options = intelligence.candidates(db, booking, [], player, now())
+        if not set(body.slots).issubset({s["id"] for s in options}):
+            fail(409, "Availability changed. Refresh and try again.")
+        db.execute(delete(availability).where(availability.c.player_id == player))
+        for slot in set(body.slots):
+            db.execute(insert(availability).values(player_id=player, slot_id=slot))
+
+
+class MatchResult(BaseModel):
+    home: int = Field(ge=0, le=99)
+    away: int = Field(ge=0, le=99)
+    stars: dict[int, int] = Field(default_factory=dict, max_length=12)
+
+
+@app.post("/api/games/{key}/result", status_code=204)
+def save_result(key: str, body: MatchResult, manager: ManagerKey = None):
+    with transaction() as db:
+        booking = lock_booking(db, key)
+        managed(db, key, manager)
+        if booking["ends"] > now() or booking["status"] not in ("confirmed", "completed"):
+            fail(409, "Only finished matches can be rated.")
+        ids = [p["id"] for p in intelligence.squad(db, booking)]
+        if not set(body.stars).issubset(ids) or any(not 1 <= v <= 5 for v in body.stars.values()):
+            fail(422, "Rate only confirmed players from 1 to 5.")
+        db.execute(delete(results).where(results.c.booking_id == booking["id"]))
+        db.execute(insert(results).values(booking_id=booking["id"], home=body.home, away=body.away))
+        db.execute(delete(ratings).where(ratings.c.player_id.in_(ids)))
+        for player, stars in body.stars.items():
+            db.execute(insert(ratings).values(player_id=player, stars=stars))
+
 
 
 web = Path(__file__).resolve().parent.parent / "frontend" / "dist"

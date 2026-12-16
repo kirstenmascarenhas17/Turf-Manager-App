@@ -274,3 +274,20 @@ memberships = Table(
     Column("player_id", ForeignKey("players.id"), unique=True),
     Column("managing", Integer, nullable=False),
 )
+
+ratings = Table(
+    "match_ratings", metadata,
+    Column("player_id", ForeignKey("players.id"), primary_key=True),
+    Column("stars", Integer, CheckConstraint("stars BETWEEN 1 AND 5"), nullable=False),
+)
+results = Table(
+    "match_results", metadata,
+    Column("booking_id", ForeignKey("bookings.id"), primary_key=True),
+    Column("home", Integer, nullable=False),
+    Column("away", Integer, nullable=False),
+)
+availability = Table(
+    "player_availability", metadata,
+    Column("player_id", ForeignKey("players.id"), primary_key=True),
+    Column("slot_id", ForeignKey("slots.id"), primary_key=True),
+)
