@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from worker import schedule
+from store import reminders
 from owners import VENUES, login, pitch_ids, require_owner, revoke
 from store import policies, rules, IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
 
@@ -282,6 +284,17 @@ def owner_slots(turf_owner: Annotated[str | None, Cookie()] = None):
         return slot_views(connection, venue, owner=True)
 
 
+@app.get("/api/owner/reminders")
+def reminder_log(turf_owner: Annotated[str | None, Cookie()] = None):
+    venue = require_owner(turf_owner)
+    with engine.connect() as db:
+        return [dict(row) for row in db.execute(
+            select(reminders, bookings.c.organizer, bookings.c.starts)
+            .join(bookings).where(bookings.c.court_id.in_(pitch_ids(venue)))
+            .order_by(reminders.c.due.desc()).limit(50)
+        ).mappings()]
+
+
 @app.post("/api/owner/pitches/{court_id}/price", status_code=204)
 def set_pitch_price(court_id: int, body: PitchPrice, turf_owner: Annotated[str | None, Cookie()] = None):
     venue = require_owner(turf_owner)
@@ -309,6 +322,8 @@ def create_booking(connection, slot, status, organizer, **values):
         share_token=token(), manager_token=token(), **values,
     )
     connection.execute(insert(policies).values(booking_id=booking_id, free_hours=rate["free_hours"]))
+    if status == "confirmed":
+        schedule(connection, {"id": booking_id, "starts": slot["starts"]})
     return booking_id
 
 
@@ -456,6 +471,7 @@ def payment(
                 if booking["status"] != "held" or booking["starts"] <= now():
                     fail(409, "This hold is no longer payable.")
                 amount = booking["advance"]
+                schedule(connection, booking)
                 connection.execute(update(bookings).where(bookings.c.id == booking["id"]).values(status="confirmed"))
             else:
                 if booking["status"] != "confirmed" or booking["starts"] <= now():
