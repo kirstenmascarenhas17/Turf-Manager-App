@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "Turf Manager",
+  "short_name": "Turf Manager",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f5ef",
+  "theme_color": "#163f2a",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

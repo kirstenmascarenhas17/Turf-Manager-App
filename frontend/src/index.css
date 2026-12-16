@@ -1,0 +1,26 @@
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap');
+
+:root {
+  font-family: "DM Sans", Arial, sans-serif;
+  color: #152119;
+  background: #f3f5ef;
+  font-synthesis: none;
+  line-height: 1.45;
+  --ink: #14251a;
+  --muted: #58685d;
+  --line: #dce3d8;
+  --accent: #d8f85c;
+  --green: #163f2a;
+  --paper: #fff;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+a { color: inherit; text-decoration: none; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid #467a41; outline-offset: 3px; }
+h1, h2, h3, p { margin: 0; }
+html { scroll-behavior: smooth; }
+::selection { background: var(--accent); color: var(--ink); }

@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import Cookie, FastAPI, Header, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import and_, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -64,6 +64,10 @@ class Payment(BaseModel):
     event_key: Key
     player_token: Key | None = None
     expected_amount: int | None = None
+
+
+class PitchPrice(BaseModel):
+    hourly_rupees: Annotated[int, Field(ge=100, le=50000)]
 
 
 class SlotChange(BaseModel):
@@ -187,6 +191,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         "received": sum(entry["amount"] for entry in entries),
         "unassigned_credit": balances.get(None, 0) if managing else None,
         "count": len(confirmed), "manage": managing,
+        "rsvp_open": booking["status"] == "confirmed" and booking["starts"] > now(),
         "roster": [public_player(player) for player in roster] if managing else None,
         "player": public_player(own) if own else None,
         "player_token": own["token"] if own and managing and own["organizer"] else None,
@@ -214,7 +219,7 @@ def slot_views(connection, owner=False):
     for row in rows:
         booking = by_slot.get(row["id"])
         status = booking["status"] if booking else ("past" if row["starts"] <= current else "open")
-        item = {**row, "status": status}
+        item = {**row, "status": status, "ended": row["ends"] <= current}
         if owner and booking:
             item.update(
                 booking_total=booking["total"], received=totals.get(booking["id"], 0),
@@ -253,6 +258,17 @@ def owner_slots(turf_owner: Annotated[str | None, Cookie()] = None):
     require_owner(turf_owner)
     with engine.connect() as connection:
         return slot_views(connection, owner=True)
+
+
+@app.post("/api/owner/pitches/{court_id}/price", status_code=204)
+def set_pitch_price(court_id: int, body: PitchPrice, turf_owner: Annotated[str | None, Cookie()] = None):
+    require_owner(turf_owner)
+    with transaction() as connection:
+        changed = connection.execute(
+            update(courts).where(courts.c.id == court_id).values(price=body.hourly_rupees * 100)
+        )
+        if changed.rowcount != 1:
+            fail(404, "Pitch not found.")
 
 
 def create_booking(connection, slot, status, organizer, **values):

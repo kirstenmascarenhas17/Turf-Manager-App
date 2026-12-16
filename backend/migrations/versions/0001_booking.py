@@ -15,7 +15,7 @@ def upgrade():
         op.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
         op.execute("""
             ALTER TABLE bookings ADD CONSTRAINT active_court_booking
-            EXCLUDE USING gist (court_id WITH =, int4range(starts, ends, '[)') WITH &&)
+            EXCLUDE USING gist (court_id WITH =, int8range(starts, ends, '[)') WITH &&)
             WHERE (status IN ('held', 'confirmed', 'blocked'))
         """)
         op.execute("""

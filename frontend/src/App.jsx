@@ -1,425 +1,454 @@
-import { useState, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import './App.css'
 
-// Premium Athletic Color Palette
-const colors = {
-  bodyBg: "#0B0B0B",       
-  cardBg: "#161616",       
-  border: "#262626",       
-  accentRed: "#B4121B",    
-  textPrimary: "#FFFFFF",  
-  textSecondary: "#A3A3A3",
-  inputBg: "#222222",      
+const money = (paise) => new Intl.NumberFormat('en-IN', {
+  style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 ? 2 : 0,
+}).format(paise / 100)
+const tz = 'Asia/Kolkata'
+const dateFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
+const timeFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, hour: 'numeric', minute: '2-digit' })
+const dateKey = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+const dateTime = (value) => new Date(value * 1000)
+const localTime = (value) => timeFormat.format(dateTime(value))
+const localDate = (value) => dateFormat.format(dateTime(value))
+const today = () => dateKey.format(new Date())
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+const gameURL = (key) => new URL('/game/' + key, window.location.origin).href
+const whatsapp = (message) => 'https://wa.me/?text=' + encodeURIComponent(message)
+
+const labels = {
+  open: 'Open', blocked: 'Blocked', held: 'Held', confirmed: 'Booked', past: 'Closed',
+  completed: 'Completed', no_show: 'No-show', expired: 'Expired', cancelled: 'Cancelled',
 }
 
-function App() {
-  const [squads, setSquads] = useState([])
-  const [matches, setMatches] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [selectedLedger, setSelectedLedger] = useState(null)
-  
-  // --- AI CHAT STATE ---
-  const [aiQuery, setAiQuery] = useState('')
-  const [chatHistory, setChatHistory] = useState([]) // Now an array to keep history!
-  const [aiLoading, setAiLoading] = useState(false)
-  const [isChatOpen, setIsChatOpen] = useState(false)
-  
-  const chatEndRef = useRef(null) // Used for auto-scrolling
-
-  const [matchForm, setMatchForm] = useState({
-    title: '',
-    date_time: '',
-    turf_details: '',
-    total_cost: '',
-    max_slots: 10,
-    squad_id: ''
+async function api(path, { body, headers, method, signal } = {}) {
+  const response = await fetch('/api' + path, {
+    method: method || (body ? 'POST' : 'GET'),
+    headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
   })
+  if (response.status === 204) return null
+  const data = await response.json()
+  if (!response.ok) {
+    const message = typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg
+    throw Object.assign(new Error(message || 'The request could not be completed.'), { status: response.status })
+  }
+  return data
+}
 
-  // Auto-scroll to the bottom of the chat when messages update
-  useEffect(() => {
-    if (chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: 'smooth' })
+function Frame({ children }) {
+  return <>
+    <header className="site-head">
+      <div className="shell head-inner">
+        <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">↗</span>Turf Manager</a>
+        <nav aria-label="Main">
+          <a href="/">Book a pitch</a>
+          <a className="owner-link" href="/owner">Owner desk <span aria-hidden="true">↗</span></a>
+        </nav>
+      </div>
+    </header>
+    <main className="shell">{children}</main>
+    <footer className="shell footer"><strong>Turf Manager</strong><span>Five Yard Football Club · Mumbai</span></footer>
+  </>
+}
+
+function PitchArt() {
+  return <div className="pitch-art" aria-hidden="true">
+    <div className="pitch-outline"><i className="half"/><i className="circle"/><i className="box left"/><i className="box right"/>
+      <b className="ball one"/><b className="ball two"/><b className="ball three"/>
+    </div>
+  </div>
+}
+
+function Notice({ error, children }) {
+  return children ? <p className={error ? 'notice error' : 'notice'} role={error ? 'alert' : 'status'}>{children}</p> : null
+}
+
+function DayPicker({ rows, date, onChange }) {
+  const dates = [...new Set(rows.map((slot) => dateKey.format(dateTime(slot.starts))))]
+  const weekday = new Intl.DateTimeFormat('en-IN', { weekday: 'short', timeZone: tz })
+  return <div className="date-strip" aria-label="Choose a date">
+    {dates.map((item) => {
+      const value = new Date(item + 'T12:00:00+05:30')
+      return <button className={'day' + (item === date ? ' selected' : '')} key={item} type="button"
+        onClick={() => onChange(item)} aria-pressed={item === date}>
+        <span>{item === today() ? 'Today' : weekday.format(value)}</span><strong>{item.slice(-2)}</strong>
+      </button>
+    })}
+  </div>
+}
+
+function Badge({ status }) {
+  return <span className={'status ' + status}><i/>{labels[status] || status}</span>
+}
+
+function BookingForm({ slot, onClose }) {
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [otp, setOTP] = useState('')
+  const [playing, setPlaying] = useState(true)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [requestKey] = useState(newKey)
+
+  async function reserve(event) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      const booking = await api('/reservations', {
+        body: { slot_id: slot.id, name, phone, otp, playing, request_key: requestKey },
+      })
+      sessionStorage.setItem('manager:' + booking.key, booking.manager)
+      window.location.assign('/game/' + booking.key)
+    } catch (problem) {
+      setError(problem.message)
+      setBusy(false)
     }
-  }, [chatHistory, aiLoading])
-
-  const fetchData = () => {
-    fetch('http://127.0.0.1:8000/squads/')
-      .then(res => res.json())
-      .then(data => {
-        setSquads(data)
-        if (data.length > 0 && !matchForm.squad_id) {
-          setMatchForm(prev => ({ ...prev, squad_id: data[0].id }))
-        }
-      })
-      .catch(err => console.error("Squad fetch error", err))
-
-    fetch('http://127.0.0.1:8000/matches/')
-      .then(res => res.json())
-      .then(data => {
-        setMatches(data)
-        setLoading(false)
-      })
-      .catch(err => {
-        console.error("Match fetch error", err)
-        setLoading(false)
-      })
   }
 
+  return <section className="card booking-form" aria-label="Reserve your slot">
+    <div className="card-heading"><div><p className="kicker">Your selection</p><h2>{slot.pitch} · {localTime(slot.starts)}</h2></div>
+      <button className="quiet" onClick={onClose}>Clear</button></div>
+    <p className="muted">{localDate(slot.starts)} · {money(slot.price)} total · {money(slot.price / 4)} advance</p>
+    <form onSubmit={reserve}>
+      <label>Organizer name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required autoComplete="name"/></label>
+      <div className="form-row">
+        <label>Mobile number<input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel"
+          autoComplete="tel-national" pattern="[6-9][0-9]{9}" maxLength={10} placeholder="10-digit number" required/></label>
+        <label>Verification code<input value={otp} onChange={(e) => setOTP(e.target.value)} inputMode="numeric"
+          autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder="123456" required/></label>
+      </div>
+      <p className="input-help">Use demo code <strong>123456</strong>. No SMS is sent.</p>
+      <label className="check"><input type="checkbox" checked={playing} onChange={(e) => setPlaying(e.target.checked)}/> Count me as a player</label>
+      <Notice error>{error}</Notice>
+      <button className="primary" disabled={busy}>{busy ? 'Holding slot…' : 'Hold slot and continue'} <span aria-hidden="true">→</span></button>
+    </form>
+  </section>
+}
+
+function BookPage() {
+  const [slots, setSlots] = useState([])
+  const [date, setDate] = useState(today)
+  const [selection, setSelection] = useState(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
   useEffect(() => {
-    fetchData()
+    const controller = new AbortController()
+    api('/slots', { signal: controller.signal }).then((rows) => {
+      setSlots(rows)
+      setLoading(false)
+    }).catch((problem) => {
+      if (problem.name !== 'AbortError') {
+        setError(problem.message)
+        setLoading(false)
+      }
+    })
+    return () => controller.abort()
+  }, [])
+  const selectedDay = slots.filter((slot) => dateKey.format(dateTime(slot.starts)) === date)
+  const pitches = [...new Set(selectedDay.map((slot) => slot.pitch))]
+
+  return <>
+    <section className="hero">
+      <div className="hero-copy"><p className="kicker"><i/> Mumbai · Football</p><h1>Five Yard<br/>Football Club<span>.</span></h1>
+        <p>Book a pitch, send one link to your team, and split the cost.</p>
+        <a href="#availability" className="primary">Find a slot <span aria-hidden="true">↓</span></a>
+      </div>
+      <PitchArt/>
+    </section>
+
+    <section className="availability" id="availability">
+      <div className="section-heading"><div><p className="kicker">Pitch availability</p><h2>Pick a kick-off time</h2></div><span className="muted date-label">India Standard Time</span></div>
+      <Notice error>{error}</Notice>
+      {loading && <Notice>Loading pitch availability…</Notice>}
+      <DayPicker rows={slots} date={date} onChange={(value) => { setDate(value); setSelection(null) }}/>
+      <div className="pitch-grid">
+        {pitches.map((pitch) => {
+          const times = selectedDay.filter((slot) => slot.pitch === pitch)
+          return <article className="card pitch-card" key={pitch}>
+            <div className="card-heading"><div><h3>{pitch}</h3><p className="muted">{times[0].capacity / 2}-a-side · {times[0].capacity} players</p></div>
+              <div className="rate"><strong>{money(times[0].price)}</strong><span>/ hr</span></div></div>
+            <div className="times">{times.map((slot) => <button type="button" key={slot.id}
+              className={'time ' + (selection?.id === slot.id ? 'selected' : '')} disabled={slot.status !== 'open'}
+              title={labels[slot.status]} aria-pressed={selection?.id === slot.id}
+              onClick={() => setSelection(slot)}>{localTime(slot.starts)}</button>)}</div>
+          </article>
+        })}
+      </div>
+      {selection && <BookingForm key={selection.id} slot={selection} onClose={() => setSelection(null)}/>}
+    </section>
+  </>
+}
+
+function GamePage({ gameKey }) {
+  const manager = sessionStorage.getItem('manager:' + gameKey)
+  const [playerToken, setPlayerToken] = useState(() => localStorage.getItem('player:' + gameKey))
+  const [game, setGame] = useState(null)
+  const [loadError, setLoadError] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [name, setName] = useState(null)
+  const [copied, setCopied] = useState(false)
+  const [remaining, setRemaining] = useState(0)
+  const [eventKey, setEventKey] = useState(newKey)
+
+  const reload = useCallback(async (signal) => {
+    const headers = {}
+    if (manager) headers['X-Game-Manager'] = manager
+    if (playerToken) headers['X-Game-Player'] = playerToken
+    try {
+      const latest = await api('/games/' + gameKey, { headers, signal })
+      setGame(latest)
+      setLoadError('')
+      return latest
+    } catch (problem) {
+      if (problem.name !== 'AbortError') setLoadError(problem.message)
+    }
+  }, [gameKey, manager, playerToken])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const first = window.setTimeout(() => reload(controller.signal), 0)
+    const interval = window.setInterval(() => reload(controller.signal), 5000)
+    return () => { controller.abort(); window.clearTimeout(first); window.clearInterval(interval) }
+  }, [reload])
+
+  useEffect(() => {
+    if (!game?.expires) return
+    const calculate = () => setRemaining(Math.max(0, game.expires - Math.floor(Date.now() / 1000)))
+    calculate()
+    const interval = window.setInterval(calculate, 1000)
+    return () => window.clearInterval(interval)
+  }, [game?.expires])
+
+  async function act(action) {
+    setError('')
+    setBusy(true)
+    try { await action() } catch (problem) { setError(problem.message); await reload() }
+    finally { setBusy(false) }
+  }
+
+  function submitRSVP(status) {
+    const playerName = (name ?? game.player?.name ?? '').trim()
+    if (!playerName) { setError('Enter your name first.'); return }
+    act(async () => {
+      const result = await api('/games/' + gameKey + '/rsvp', {
+        body: { name: playerName, status, player_token: playerToken || game.player_token },
+      })
+      localStorage.setItem('player:' + gameKey, result.player_token)
+      setPlayerToken(result.player_token)
+      if (playerToken === result.player_token) await reload()
+    })
+  }
+
+  function pay(amount, advance = false) {
+    act(async () => {
+      await api('/games/' + gameKey + '/payments', {
+        headers: manager ? { 'X-Game-Manager': manager } : {},
+        body: { event_key: eventKey, player_token: advance ? null : playerToken || game.player_token, expected_amount: amount },
+      })
+      setEventKey(newKey())
+      await reload()
+    })
+  }
+
+  async function copy() {
+    try { await navigator.clipboard.writeText(gameURL(gameKey)); setCopied(true) }
+    catch { setError('Copy the game link from your address bar.') }
+  }
+
+  if (!game) return <section className="narrow card"><h1>Game link</h1><Notice error={!!loadError}>{loadError || 'Loading game…'}</Notice><a href="/">Back to pitch availability</a></section>
+
+  const isOpen = game.rsvp_open
+  const publicLink = gameURL(gameKey)
+  const shareMessage = ['Football at Five Yard Football Club', game.pitch + ' · ' + localDate(game.starts) + ' · ' + localTime(game.starts), 'RSVP and check your share: ' + publicLink].join('\n')
+  const minutes = Math.floor(remaining / 60)
+  const seconds = String(remaining % 60).padStart(2, '0')
+
+  return <div className="workspace">
+    <section className="dash-head">
+      <div><p className="kicker">Five Yard Football Club</p><h1>{game.status === 'held' ? 'Complete your booking' : game.pitch + ' football'}</h1>
+        <p>{localDate(game.starts)} · {localTime(game.starts)}–{localTime(game.ends)}</p></div>
+      <Badge status={game.status}/>
+    </section>
+    <Notice error>{error || loadError}</Notice>
+    {game.status === 'held' ? <section className="card narrow">
+      <div className="card-heading"><h2>Advance checkout</h2><span className="clock">{minutes}:{seconds}</span></div>
+      <p className="muted">Your pitch is held for up to 10 minutes.</p>
+      <dl className="receipt"><div><dt>Pitch total</dt><dd>{money(game.total)}</dd></div><div><dt>Advance due now</dt><dd>{money(game.advance)}</dd></div></dl>
+      <p className="input-help">Simulated payment. No money will move.</p>
+      <button className="primary" onClick={() => pay(game.advance, true)} disabled={busy || !remaining}>Pay demo advance <span aria-hidden="true">→</span></button>
+    </section> : game.status === 'expired' ? <section className="card narrow"><h2>Your hold expired</h2>
+      <p className="muted">Choose an open slot to start again.</p><a href="/" className="primary">Find a slot</a></section> : <>
+      <div className="stat-grid">
+        <article className="card stat"><span>Players in</span><strong>{game.count}<small> / {game.capacity}</small></strong></article>
+        <article className="card stat"><span>Pitch total</span><strong>{money(game.total)}</strong></article>
+        <article className="card stat"><span>Payments received</span><strong>{money(game.received)}</strong></article>
+      </div>
+      <div className="game-grid">
+        <section className="card"><h2>Your RSVP</h2>
+          {isOpen ? <>
+            <label>Display name<input value={name ?? game.player?.name ?? ''} maxLength={60} onChange={(e) => setName(e.target.value)}/></label>
+            <div className="button-row"><button className={'secondary ' + (game.player?.status === 'in' ? 'active' : '')}
+              disabled={busy} onClick={() => submitRSVP('in')}>I’m in</button>
+              <button className={'secondary ' + (game.player?.status === 'out' ? 'active' : '')} disabled={busy} onClick={() => submitRSVP('out')}>I’m out</button></div>
+          </> : <p className="muted">RSVPs and checkout are closed.</p>}
+          {game.player && <dl className="receipt"><div><dt>Your share</dt><dd>{money(game.player.share)}</dd></div>
+            <div><dt>Paid</dt><dd>{money(game.player.paid)}</dd></div>
+            <div><dt>{game.player.balance < 0 ? 'Credit' : 'Amount due'}</dt><dd>{money(Math.abs(game.player.balance))}</dd></div></dl>}
+          {isOpen && game.player?.balance > 0 && <button className="primary" disabled={busy}
+            onClick={() => pay(game.player.balance)}>Pay {money(game.player.balance)} in demo</button>}
+          <p className="input-help">Shares update as players RSVP. Any overpayment appears as a credit.</p>
+        </section>
+        {game.manage && <section className="card"><h2>Share the game</h2>
+          <p className="muted">Send this link to your squad so they can RSVP in their browser.</p>
+          <input className="share-field" aria-label="Game link" value={publicLink} readOnly onFocus={(e) => e.target.select()}/>
+          <div className="button-row"><button className="secondary" onClick={copy}>{copied ? 'Copied' : 'Copy link'}</button>
+            <a className="primary" href={whatsapp(shareMessage)} target="_blank" rel="noreferrer">Share on WhatsApp ↗</a></div>
+          {game.unassigned_credit > 0 && <Notice>Organizer advance credit {money(game.unassigned_credit)}</Notice>}
+        </section>}
+      </div>
+      {game.manage && <section className="card roster"><div className="card-heading"><h2>Live roster</h2>
+        <a className="secondary" href={whatsapp('Football reminder: check your RSVP and outstanding share at ' + publicLink)} target="_blank" rel="noreferrer">Share reminder ↗</a></div>
+        {game.roster.length ? <div className="table-wrap"><table><thead><tr><th>Player</th><th>RSVP</th><th>Share</th><th>Paid</th><th>Balance</th></tr></thead>
+          <tbody>{game.roster.map((player, index) => <tr key={index}><td>{player.name}{player.organizer ? ' · Organizer' : ''}</td>
+            <td>{player.status === 'in' ? 'In' : 'Out'}</td><td>{money(player.share)}</td><td>{money(player.paid)}</td>
+            <td>{player.balance < 0 ? money(-player.balance) + ' credit' : money(player.balance)}</td></tr>)}</tbody></table></div> : <p className="muted">Nobody has joined yet.</p>}
+      </section>}
+    </>}
+  </div>
+}
+
+function OwnerPage() {
+  const [rows, setRows] = useState(null)
+  const [date, setDate] = useState(today)
+  const [weekly, setWeekly] = useState(false)
+  const [pin, setPin] = useState('')
+  const [error, setError] = useState('')
+  const [manual, setManual] = useState(null)
+  const [editPrice, setEditPrice] = useState(false)
+  const [prices, setPrices] = useState({})
+  const [organizer, setOrganizer] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async (signal) => {
+    try { setRows(await api('/owner/slots', { signal })) }
+    catch (problem) {
+      if (problem.name === 'AbortError') return
+      if (problem.status !== 401) setError(problem.message)
+      setRows(null)
+    }
   }, [])
 
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setMatchForm(prev => ({ ...prev, [name]: value }));
-  }
+  useEffect(() => {
+    const controller = new AbortController()
+    const first = window.setTimeout(() => load(controller.signal), 0)
+    return () => { controller.abort(); window.clearTimeout(first) }
+  }, [load])
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  async function change(slot, action, name) {
+    setBusy(true)
+    setError('')
     try {
-      const response = await fetch('http://127.0.0.1:8000/matches/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...matchForm,
-          total_cost: parseFloat(matchForm.total_cost) || 0,
-          max_slots: parseInt(matchForm.max_slots) || 10,
-          squad_id: parseInt(matchForm.squad_id)
-        })
-      });
-
-      if (response.ok) {
-        alert("Match successfully scheduled!");
-        setMatchForm(prev => ({ ...prev, title: '', date_time: '', turf_details: '', total_cost: '' }));
-        fetchData(); 
-      } else {
-        const err = await response.json();
-        alert("Error creating match: " + JSON.stringify(err));
-      }
-    } catch (error) {
-      console.error("Submission failed", error);
-    }
+      await api('/owner/slots/' + slot.id, { body: { action, organizer: name } })
+      setManual(null)
+      setOrganizer('')
+      await load()
+    } catch (problem) { setError(problem.message); await load() }
+    finally { setBusy(false) }
   }
 
-  const handleViewLedger = async (matchId) => {
+  async function savePrice(event, pitch) {
+    event.preventDefault()
+    setBusy(true)
+    setError('')
     try {
-      const response = await fetch(`http://127.0.0.1:8000/matches/${matchId}/ledger`);
-      if (response.ok) {
-        const data = await response.json();
-        setSelectedLedger(data);
-      } else {
-        alert("Could not load ledger data.");
-      }
-    } catch (error) {
-      console.error("Ledger fetch failed", error);
-    }
+      await api('/owner/pitches/' + pitch.court_id + '/price', {
+        body: { hourly_rupees: Number(prices[pitch.court_id] ?? pitch.price / 100) },
+      })
+      await load()
+      setPrices((current) => ({ ...current, [pitch.court_id]: undefined }))
+    } catch (problem) { setError(problem.message) }
+    finally { setBusy(false) }
   }
 
-  const handleUPIPayment = (amount, title) => {
-    const captainUpi = "turfmanager@ybl";
-    const upiUrl = `upi://pay?pa=${captainUpi}&pn=Turf%20Captain&am=${amount}&cu=INR&tn=Turf%20Split:%20${encodeURIComponent(title)}`;
-    window.location.href = upiUrl;
-  }
-
-  // --- UPDATED MESSAGE STREAM LOGIC ---
-  const handleAIQuery = async (e) => {
-    e.preventDefault();
-    if (!aiQuery.trim()) return;
-    
-    const userMessage = aiQuery;
-    
-    // Add user message to UI instantly
-    setChatHistory(prev => [...prev, { role: 'user', content: userMessage }]);
-    setAiQuery(''); // Clear the input box
-    setAiLoading(true);
-    
+  async function login(event) {
+    event.preventDefault()
+    setError('')
     try {
-      const res = await fetch('http://127.0.0.1:8000/ai/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: userMessage })
-      });
-      
-      const data = await res.json();
-      
-      // Add AI response to UI
-      if (data.error) {
-        setChatHistory(prev => [...prev, { role: 'ai', content: "AI Error: " + data.message }]);
-      } else {
-        setChatHistory(prev => [...prev, { role: 'ai', content: data.ai_answer }]);
-      }
-    } catch (error) {
-      setChatHistory(prev => [...prev, { role: 'ai', content: "System Error: Could not reach the AI core." }]);
-    }
-    setAiLoading(false);
+      await api('/owner/login', { body: { pin } })
+      setPin('')
+      await load()
+    } catch (problem) { setError(problem.message) }
   }
 
-  return (
-    <div style={{ backgroundColor: colors.bodyBg, minHeight: '100vh', width: '100%', color: colors.textPrimary, fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif', margin: 0, padding: 0, boxSizing: 'border-box' }}>
-      
-      <style>{`
-        html, body, #root { margin: 0 !important; padding: 0 !important; width: 100% !important; max-width: 100% !important; background-color: ${colors.bodyBg}; overflow-x: hidden; }
-        * { box-sizing: border-box; }
-        input, select { color: ${colors.textPrimary} !important; background-color: ${colors.inputBg} !important; }
-        input::placeholder { color: #555555 !important; }
-        
-        ::-webkit-scrollbar { width: 6px; }
-        ::-webkit-scrollbar-track { background: transparent; }
-        ::-webkit-scrollbar-thumb { background: #333; border-radius: 4px; }
-        ::-webkit-scrollbar-thumb:hover { background: #555; }
-      `}</style>
+  if (!rows) return <section className="card narrow owner-login">
+    <p className="kicker">Five Yard Football Club</p><h1>Owner desk</h1>
+    <form onSubmit={login}><label>Owner PIN<input value={pin} type="password" inputMode="numeric" onChange={(e) => setPin(e.target.value)} required/></label>
+      <p className="input-help">Default local demo PIN <strong>246810</strong></p><Notice error>{error}</Notice>
+      <button className="primary">Open owner desk <span aria-hidden="true">→</span></button></form>
+  </section>
 
-      {/* FIXED HEADER */}
-      <nav style={{ 
-        backgroundColor: '#000000', borderBottom: `2px solid ${colors.accentRed}`, padding: '0.75rem 2rem', 
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between', 
-        position: 'fixed', top: 0, left: 0, right: 0, width: '100%', zIndex: 2000, 
-        boxShadow: '0 4px 12px rgba(0,0,0,0.7)', boxSizing: 'border-box'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          <svg width="42" height="42" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="gradTop" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#FF2A35" />
-                <stop offset="100%" stopColor="#7A0C12" />
-              </linearGradient>
-              <linearGradient id="gradStem" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stopColor="#B4121B" />
-                <stop offset="100%" stopColor="#4A050A" />
-              </linearGradient>
-            </defs>
-            <rect x="38" y="30" width="24" height="60" rx="12" fill="url(#gradStem)" />
-            <rect x="10" y="15" width="80" height="28" rx="14" fill="url(#gradTop)" />
-          </svg>
-          <span style={{ fontSize: '1.3rem', fontWeight: '900', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
-            TURF MANAGER <span style={{ color: colors.accentRed }}>// DASHBOARD</span>
-          </span>
-        </div>
-
-        <div style={{ position: 'relative' }}> 
-          <button 
-            onClick={() => setIsChatOpen(!isChatOpen)}
-            style={{
-              backgroundColor: 'transparent',
-              color: isChatOpen ? colors.accentRed : colors.textPrimary,
-              border: `1px solid ${isChatOpen ? colors.accentRed : colors.border}`,
-              borderRadius: '4px',
-              padding: '0.6rem 1.2rem',
-              display: 'flex',
-              alignItems: 'center',
-              cursor: 'pointer',
-              fontWeight: '800',
-              fontSize: '0.95rem',
-              letterSpacing: '0.05em',
-              transition: 'all 0.2s',
-              zIndex: 2001
-            }}
-          >
-            AI CHATBOT
-          </button>
-
-          {isChatOpen && (
-            <div style={{
-              position: 'absolute', top: '120%', right: 0, width: '380px', height: '520px', 
-              backgroundColor: colors.cardBg, borderRadius: '8px', border: `1px solid ${colors.border}`,
-              borderTop: `4px solid ${colors.accentRed}`, boxShadow: '-8px 8px 32px rgba(0,0,0,0.9)',
-              display: 'flex', flexDirection: 'column', zIndex: 2000, overflow: 'hidden'
-            }}>
-              
-              <div style={{ padding: '1rem', borderBottom: `1px solid ${colors.border}`, backgroundColor: '#111', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '800', letterSpacing: '0.05em', color: colors.accentRed }}>AI CHATBOT</h3>
-                <button onClick={() => setIsChatOpen(false)} style={{ background: 'none', border: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
-              </div>
-
-              {/* MESSAGE STREAM UI */}
-              <div style={{ flex: 1, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                {chatHistory.length === 0 ? (
-                  <p style={{ color: colors.textSecondary, fontSize: '0.9rem', textAlign: 'center', margin: 'auto' }}>
-                    Ask me anything about your squads, matches, or ledger balances.
-                  </p>
-                ) : (
-                  chatHistory.map((msg, idx) => (
-                    <div key={idx} style={{
-                      alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                      backgroundColor: msg.role === 'user' ? colors.accentRed : '#1C1C1C',
-                      color: colors.textPrimary,
-                      padding: '0.75rem 1rem',
-                      borderRadius: '8px',
-                      borderBottomRightRadius: msg.role === 'user' ? '0' : '8px',
-                      borderBottomLeftRadius: msg.role === 'ai' ? '0' : '8px',
-                      maxWidth: '85%',
-                      fontSize: '0.9rem',
-                      lineHeight: '1.4',
-                      border: msg.role === 'ai' ? `1px solid ${colors.border}` : 'none'
-                    }}>
-                      {/* Using dangerouslySetInnerHTML to parse any bold asterisks if needed, but keeping it simple for now */}
-                      {msg.content}
-                    </div>
-                  ))
-                )}
-                
-                {aiLoading && (
-                  <div style={{ alignSelf: 'flex-start', backgroundColor: '#1C1C1C', color: colors.textSecondary, padding: '0.75rem 1rem', borderRadius: '8px', borderBottomLeftRadius: '0', fontSize: '0.9rem', border: `1px solid ${colors.border}` }}>
-                    Thinking...
-                  </div>
-                )}
-                {/* Invisible element to anchor the auto-scroll */}
-                <div ref={chatEndRef} />
-              </div>
-
-              <form onSubmit={handleAIQuery} style={{ padding: '1rem', borderTop: `1px solid ${colors.border}`, backgroundColor: '#111', display: 'flex', gap: '0.5rem' }}>
-                <input 
-                  type="text" 
-                  placeholder="Type a message..." 
-                  value={aiQuery} 
-                  onChange={(e) => setAiQuery(e.target.value)} 
-                  style={{ flex: 1, padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '0.9rem', outline: 'none', width: '100%' }} 
-                  required 
-                />
-                <button 
-                  type="submit" 
-                  disabled={aiLoading} 
-                  style={{ backgroundColor: aiLoading ? '#555' : colors.accentRed, color: '#FFFFFF', padding: '0 1.25rem', borderRadius: '4px', border: 'none', fontWeight: '900', cursor: aiLoading ? 'not-allowed' : 'pointer', letterSpacing: '0.05em' }}
-                >
-                  ASK
-                </button>
-              </form>
-
-            </div>
-          )}
-        </div>
-      </nav>
-      
-      <div style={{ width: '100%', padding: '2rem', paddingTop: '6.5rem', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-        <main style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '2rem', width: '100%' }}>
-          
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-            <div style={{ backgroundColor: colors.cardBg, padding: '2rem', borderRadius: '4px', borderLeft: `4px solid ${colors.accentRed}`, boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}>
-              <h2 style={{ fontSize: '1.4rem', fontWeight: '800', marginTop: 0, marginBottom: '1.5rem', letterSpacing: '0.03em' }}>YOUR SQUADS</h2>
-              {loading ? <p style={{ color: colors.textSecondary }}>Accessing secure database...</p> : squads.length === 0 ? <p style={{ color: colors.textSecondary }}>No active squads registered.</p> : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  {squads.map(squad => (
-                    <div key={squad.id} style={{ backgroundColor: '#1C1C1C', padding: '1.25rem', borderRadius: '4px', border: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span style={{ fontWeight: '700', fontSize: '1.1rem' }}>{squad.name.toUpperCase()}</span>
-                      <code style={{ backgroundColor: colors.accentRed, color: '#FFFFFF', padding: '4px 8px', borderRadius: '2px', fontSize: '0.85rem', fontWeight: '700', letterSpacing: '0.05em' }}>{squad.invite_code}</code>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div style={{ backgroundColor: colors.cardBg, padding: '2rem', borderRadius: '4px', borderLeft: `4px solid ${colors.accentRed}`, boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}>
-              <h2 style={{ fontSize: '1.4rem', fontWeight: '800', marginTop: 0, marginBottom: '1.5rem', letterSpacing: '0.03em' }}>UPCOMING MATCHES</h2>
-              {matches.length === 0 ? <p style={{ color: colors.textSecondary }}>No matches scheduled yet.</p> : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  {Array.isArray(matches) && matches.map((match) => (
-                    <div key={match.id} style={{ backgroundColor: '#1C1C1C', padding: '1rem', borderRadius: '4px', border: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontWeight: '700', fontSize: '1.1rem' }}>{match.title.toUpperCase()}</span>
-                        <span style={{ color: colors.accentRed, fontWeight: '800' }}>₹{match.total_cost}</span>
-                      </div>
-                      <span style={{ fontSize: '0.85rem', color: colors.textSecondary }}>
-                        {new Date(match.date_time).toLocaleString()} • {match.max_slots} Slots
-                      </span>
-                      <button 
-                        onClick={() => handleViewLedger(match.id)}
-                        style={{ marginTop: '0.5rem', backgroundColor: 'transparent', color: colors.textPrimary, border: `1px solid ${colors.accentRed}`, padding: '0.5rem', borderRadius: '2px', cursor: 'pointer', fontWeight: '700', letterSpacing: '0.05em' }}
-                      >
-                        VIEW FINANCIAL LEDGER
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-            <div style={{ backgroundColor: colors.cardBg, padding: '2rem', borderRadius: '4px', borderTop: `4px solid ${colors.accentRed}`, boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}>
-              <h2 style={{ fontSize: '1.4rem', fontWeight: '800', marginTop: 0, marginBottom: '1.5rem', letterSpacing: '0.03em' }}>ORGANIZE A MATCH</h2>
-              <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  <label style={{ fontSize: '0.85rem', fontWeight: '700', color: colors.textSecondary, letterSpacing: '0.05em' }}>SELECT SQUAD</label>
-                  <select name="squad_id" value={matchForm.squad_id} onChange={handleInputChange} style={{ padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '1rem', outline: 'none' }} required>
-                    <option value="">-- CHOOSE SQUAD --</option>
-                    {squads.map(s => <option key={s.id} value={s.id}>{s.name.toUpperCase()}</option>)}
-                  </select>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  <label style={{ fontSize: '0.85rem', fontWeight: '700', color: colors.textSecondary, letterSpacing: '0.05em' }}>MATCH TITLE</label>
-                  <input type="text" name="title" placeholder="e.g. FRIDAY NIGHT 5V5" value={matchForm.title} onChange={handleInputChange} style={{ padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '1rem', outline: 'none' }} required />
-                </div>
-                <div style={{ display: 'flex', gap: '1.5rem' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', flex: 1 }}>
-                    <label style={{ fontSize: '0.85rem', fontWeight: '700', color: colors.textSecondary, letterSpacing: '0.05em' }}>DATE & TIME</label>
-                    <input type="datetime-local" name="date_time" value={matchForm.date_time} onChange={handleInputChange} style={{ padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '1rem', outline: 'none' }} required />
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', width: '120px' }}>
-                    <label style={{ fontSize: '0.85rem', fontWeight: '700', color: colors.textSecondary, letterSpacing: '0.05em' }}>MAX SLOTS</label>
-                    <input type="number" name="max_slots" value={matchForm.max_slots} onChange={handleInputChange} style={{ padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '1rem', outline: 'none' }} min="2" max="22" required />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  <label style={{ fontSize: '0.85rem', fontWeight: '700', color: colors.textSecondary, letterSpacing: '0.05em' }}>TURF DETAILS</label>
-                  <input type="text" name="turf_details" placeholder="e.g. ANDHERI SPORTS COMPLEX" value={matchForm.turf_details} onChange={handleInputChange} style={{ padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '1rem', outline: 'none' }} />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  <label style={{ fontSize: '0.85rem', fontWeight: '700', color: colors.textSecondary, letterSpacing: '0.05em' }}>TOTAL TURF COST (₹)</label>
-                  <input type="number" name="total_cost" placeholder="1500" value={matchForm.total_cost} onChange={handleInputChange} style={{ padding: '0.75rem', borderRadius: '4px', border: `1px solid ${colors.border}`, fontSize: '1rem', outline: 'none' }} min="0" step="0.01" />
-                </div>
-                <button type="submit" style={{ marginTop: '1rem', backgroundColor: colors.accentRed, color: '#FFFFFF', padding: '1rem', borderRadius: '4px', border: 'none', fontSize: '1rem', fontWeight: '900', letterSpacing: '0.05em', cursor: 'pointer' }}>SCHEDULE MATCH</button>
-              </form>
-            </div>
-
-            {selectedLedger && (
-              <div style={{ backgroundColor: colors.cardBg, padding: '2rem', borderRadius: '4px', borderTop: `4px solid ${colors.accentRed}`, boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1.5rem' }}>
-                  <h2 style={{ fontSize: '1.4rem', fontWeight: '800', marginTop: 0, margin: 0, letterSpacing: '0.03em', color: colors.accentRed }}>FINANCIAL LEDGER</h2>
-                  <button onClick={() => setSelectedLedger(null)} style={{ background: 'none', border: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '1.2rem' }}>✕</button>
-                </div>
-                
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: `1px solid ${colors.border}`, paddingBottom: '0.5rem' }}>
-                    <span style={{ color: colors.textSecondary, fontWeight: '700' }}>MATCH</span>
-                    <span style={{ fontWeight: '700' }}>{selectedLedger.title.toUpperCase()}</span>
-                  </div>
-                  
-                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: `1px solid ${colors.border}`, paddingBottom: '0.5rem' }}>
-                    <span style={{ color: colors.textSecondary, fontWeight: '700' }}>TOTAL COST</span>
-                    <span style={{ fontWeight: '700' }}>₹{selectedLedger.total_cost}</span>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: `1px solid ${colors.border}`, paddingBottom: '0.5rem' }}>
-                    <span style={{ color: colors.textSecondary, fontWeight: '700' }}>ACTIVE PLAYERS</span>
-                    <span style={{ fontWeight: '700' }}>{selectedLedger.active_players} RSVP'd</span>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '0.5rem', marginTop: '0.5rem' }}>
-                    <span style={{ color: colors.accentRed, fontWeight: '800', fontSize: '1.1rem' }}>YOUR SPLIT</span>
-                    <span style={{ color: colors.textPrimary, fontWeight: '900', fontSize: '1.2rem' }}>
-                      ₹{selectedLedger.active_players > 0 
-                          ? selectedLedger.cost_per_head 
-                          : (selectedLedger.total_cost / (matches.find(m => m.id === selectedLedger.match_id)?.max_slots || 10)).toFixed(2)}
-                    </span>
-                  </div>
-
-                  <button 
-                    onClick={() => handleUPIPayment(
-                      selectedLedger.active_players > 0 ? selectedLedger.cost_per_head : (selectedLedger.total_cost / 10).toFixed(2), 
-                      selectedLedger.title
-                    )}
-                    style={{ marginTop: '1rem', backgroundColor: colors.accentRed, color: '#FFFFFF', padding: '1rem', borderRadius: '4px', border: 'none', fontSize: '1rem', fontWeight: '900', letterSpacing: '0.05em', cursor: 'pointer', transition: 'transform 0.1s' }}
-                  >
-                    PAY VIA UPI
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </main>
-      </div>
-      
+  const pitchOptions = [...new Map(rows.map((row) => [row.court_id, row])).values()]
+  const visible = rows.filter((slot) => dateKey.format(dateTime(slot.starts)) === date)
+  const summaryRows = weekly ? rows.filter((slot) => {
+    const offset = (new Date(dateKey.format(dateTime(slot.starts))) - new Date(date)) / 86400000
+    return offset >= 0 && offset < 7
+  }) : visible
+  const booked = summaryRows.filter((row) => ['confirmed', 'completed', 'no_show'].includes(row.status))
+  const received = booked.reduce((sum, row) => sum + row.received, 0)
+  const due = booked.reduce((sum, row) => sum + Math.max(0, row.booking_total - row.received), 0)
+  return <div className="workspace">
+    <section className="dash-head"><div><p className="kicker">Five Yard Football Club</p><h1>Owner desk</h1>
+      <p>Manage your pitches and track bookings.</p></div><button className="secondary" onClick={async () => {
+        try { await api('/owner/logout', { method: 'POST' }); setRows(null) }
+        catch (problem) { setError(problem.message) }
+      }}>Sign out</button></section>
+    <div className="card-heading"><h2>Booking summary</h2><button className="secondary" aria-pressed={weekly} onClick={() => setWeekly(!weekly)}>
+      {weekly ? 'Next 7 days' : 'Selected day'}</button></div>
+    <div className="stat-grid owner-stats">
+      <article className="card stat"><span>Bookings</span><strong>{booked.length}</strong></article>
+      <article className="card stat"><span>Received</span><strong>{money(received)}</strong></article>
+      <article className="card stat"><span>Outstanding</span><strong>{money(due)}</strong></article>
+      <article className="card stat"><span>Open slots</span><strong>{summaryRows.filter((row) => row.status === 'open').length}</strong></article>
+      <article className="card stat"><span>No-shows</span><strong>{booked.filter((row) => row.status === 'no_show').length}</strong></article>
     </div>
-  )
+    <div className="button-row"><button className="secondary" aria-expanded={editPrice}
+      onClick={() => setEditPrice(!editPrice)}>{editPrice ? 'Hide pitch rates' : 'Edit pitch rates'}</button></div>
+    {editPrice && <section className="card roster"><h2>Pitch rates</h2>
+      <p className="muted">New bookings use the updated rate. Existing booking totals stay fixed.</p>
+      <div className="pitch-grid">{pitchOptions.map((pitch) => <form key={pitch.court_id} onSubmit={(event) => savePrice(event, pitch)}>
+        <label>{pitch.pitch} per hour (₹)<input type="number" required min="100" max="50000"
+          value={prices[pitch.court_id] ?? pitch.price / 100}
+          onChange={(event) => setPrices({ ...prices, [pitch.court_id]: event.target.value })}/></label>
+        <button className="primary" disabled={busy}>Save rate</button>
+      </form>)}</div>
+    </section>}
+    <section className="card roster"><h2>Pitch calendar</h2><DayPicker rows={rows} date={date} onChange={(value) => { setDate(value); setManual(null) }}/>
+      <Notice error>{error}</Notice>
+      {manual && <form className="manual" onSubmit={(event) => { event.preventDefault(); change(manual, 'manual', organizer) }}>
+        <label>{manual.pitch} at {localTime(manual.starts)}<input placeholder="Organizer name" value={organizer} maxLength={60} required onChange={(e) => setOrganizer(e.target.value)}/></label>
+        <button className="primary" disabled={busy}>Save booking</button><button type="button" className="quiet" onClick={() => setManual(null)}>Cancel</button>
+      </form>}
+      <div className="table-wrap"><table><thead><tr><th>Time</th><th>Pitch</th><th>Status</th><th>Organizer</th><th>Received</th><th>Actions</th></tr></thead>
+        <tbody>{visible.map((slot) => <tr key={slot.id}><td>{localTime(slot.starts)}</td><td>{slot.pitch}</td>
+          <td><Badge status={slot.status}/></td><td>{slot.organizer || '—'}</td><td>{slot.received == null ? '—' : money(slot.received)}</td>
+          <td><div className="table-actions">
+            {slot.status === 'open' && <><button className="quiet" disabled={busy} onClick={() => { setManual(slot); setOrganizer('') }}>Book</button>
+              <button className="quiet" disabled={busy} onClick={() => change(slot, 'block')}>Block</button></>}
+            {slot.status === 'blocked' && <button className="quiet" disabled={busy} onClick={() => change(slot, 'unblock')}>Unblock</button>}
+            {slot.status === 'confirmed' && slot.ended && <>
+              <button className="quiet" disabled={busy} onClick={() => change(slot, 'complete')}>Complete</button>
+              <button className="quiet" disabled={busy} onClick={() => change(slot, 'no_show')}>No-show</button></>}
+          </div></td></tr>)}</tbody></table></div>
+    </section>
+  </div>
 }
 
-export default App
+export default function App() {
+  const page = window.location.pathname
+  const gameKey = /^\/game\/([\w-]+)\/?$/.exec(page)?.[1]
+  return <Frame>{gameKey ? <GamePage gameKey={gameKey}/> : page === '/owner' ? <OwnerPage/> : <BookPage/>}</Frame>
+}

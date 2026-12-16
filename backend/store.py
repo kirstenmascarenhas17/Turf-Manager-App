@@ -5,8 +5,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
-    CheckConstraint, Column, ForeignKey, Integer, MetaData, String, Table,
-    UniqueConstraint, create_engine, event, insert, select,
+    BigInteger, CheckConstraint, Column, ForeignKey, Integer, MetaData, String, Table,
+    UniqueConstraint, create_engine, event,
 )
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -27,8 +27,8 @@ slots = Table(
     "slots", metadata,
     Column("id", Integer, primary_key=True),
     Column("court_id", ForeignKey("courts.id"), nullable=False),
-    Column("starts", Integer, nullable=False),
-    Column("ends", Integer, nullable=False),
+    Column("starts", BigInteger, nullable=False),
+    Column("ends", BigInteger, nullable=False),
     UniqueConstraint("court_id", "starts"),
     CheckConstraint("ends > starts"),
 )
@@ -37,10 +37,10 @@ bookings = Table(
     Column("id", Integer, primary_key=True),
     Column("slot_id", ForeignKey("slots.id"), nullable=False, index=True),
     Column("court_id", ForeignKey("courts.id"), nullable=False),
-    Column("starts", Integer, nullable=False),
-    Column("ends", Integer, nullable=False),
+    Column("starts", BigInteger, nullable=False),
+    Column("ends", BigInteger, nullable=False),
     Column("status", String(16), nullable=False),
-    Column("expires", Integer),
+    Column("expires", BigInteger),
     Column("organizer", String(60), nullable=False),
     Column("total", Integer, nullable=False),
     Column("advance", Integer, nullable=False),
@@ -92,9 +92,12 @@ def transaction():
 
 
 def seed(connection):
-    if connection.scalar(select(courts.c.id).limit(1)) is not None:
-        return
-    connection.execute(insert(courts), [
+    if connection.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert as upsert
+    else:
+        from sqlalchemy.dialects.sqlite import insert as upsert
+
+    connection.execute(upsert(courts).on_conflict_do_nothing(index_elements=['id']), [
         {"id": 1, "name": "Pitch A", "capacity": 10, "price": 120000},
         {"id": 2, "name": "Pitch B", "capacity": 12, "price": 150000},
     ])
@@ -110,4 +113,6 @@ def seed(connection):
                     "starts": int(start.timestamp()),
                     "ends": int((start + timedelta(hours=1)).timestamp()),
                 })
-    connection.execute(insert(slots), available)
+    connection.execute(
+        upsert(slots).on_conflict_do_nothing(index_elements=['court_id', 'starts']), available,
+    )
