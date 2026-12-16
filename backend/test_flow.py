@@ -1,5 +1,7 @@
 import asyncio
 import json
+import hmac
+from unittest.mock import patch
 import os
 import sys
 import unittest
@@ -188,6 +190,71 @@ class BookingFlow(unittest.TestCase):
         self.call("/owner/pitches/1/price", {"hourly_rupees": 800}, auth, expected=404)
         self.call("/owner/logout", {"logout": True}, auth, expected=204)
         self.call("/owner/slots", headers=auth, expected=401)
+
+    def test_test_gateway_retries_and_refunds(self):
+        config = {
+            "TURF_CHECKOUT": "razorpay-test", "RAZORPAY_KEY_ID": "rzp_test_fixture",
+            "RAZORPAY_KEY_SECRET": key(), "RAZORPAY_WEBHOOK_SECRET": key(),
+        }
+        order_id = "order_" + key()
+        slot = self.available_slot()
+        amount = slot["price"] // 4
+        booking = self.call("/reservations", self.booking_payload(slot))[1]
+        path = "/games/" + booking["key"]
+        manager = {"X-Game-Manager": booking["manager"]}
+
+        def notify(event, identifier, valid=True):
+            entity, status = event.split(".")
+            data = {"id": identifier, "amount": amount, "currency": "INR",
+                    "status": status, "order_id": order_id, "payment_id": "pay_ok"}
+            body = {"event": event, "payload": {entity: {"entity": data}}}
+            signature = hmac.digest(config["RAZORPAY_WEBHOOK_SECRET"].encode(),
+                                    json.dumps(body).encode(), "sha256").hex()
+            self.call("/razorpay/webhook", body, {"X-Razorpay-Signature": signature if valid else "wrong"},
+                      expected=204 if valid else 400)
+
+        with patch.dict(os.environ, config), patch("gateway.create_order", return_value=order_id) as create:
+            payload = {"expected_amount": amount, "event_key": key()}
+            for _ in range(2):
+                self.assertEqual(self.call(path + "/payments", payload, manager)[1]["order_id"], order_id)
+            create.assert_called_once()
+            notify("payment.captured", "pay_ok", False)
+            notify("payment.failed", "pay_failed")
+            self.assertEqual(self.call(path, headers=manager)[1]["status"], "held")
+            for _ in range(2):
+                notify("payment.captured", "pay_ok")
+            self.assertEqual(self.call(path)[1]["received"], amount)
+            for _ in range(2):
+                notify("refund.processed", "rfnd_ok")
+            self.assertEqual(self.call(path)[1]["received"], 0)
+
+    def test_reminder_retry_and_free_cancellation(self):
+        from store import reminders
+        from worker import run_due
+        from time import time
+
+        auth = self.call("/owner/login", {"pin": os.getenv("TURF_OWNER_PIN", "246810")}, expected=204)[2]
+        owner = {"Cookie": auth["Set-Cookie"].split(";")[0]}
+        slot = next(row for row in self.call("/slots")[1]
+                    if row["starts"] > time() + 90000 and row["status"] == "open")
+        booking = self.call("/reservations", self.booking_payload(slot))[1]
+        path = "/games/" + booking["key"]
+        manager = {"X-Game-Manager": booking["manager"]}
+        self.call(path + "/payments", {"event_key": key(), "expected_amount": slot["price"] // 4},
+                  manager, expected=204)
+        with transaction() as db:
+            booking_id = db.scalar(select(bookings.c.id).where(bookings.c.share_token == booking["key"]))
+            db.execute(update(reminders).where(reminders.c.booking_id == booking_id).values(due=1))
+        def unavailable(_):
+            raise OSError("Test channel unavailable")
+        run_due(1, unavailable)
+        run_due(61)
+        jobs = self.call("/owner/reminders", headers=owner)[1]
+        mine = [row for row in jobs if row["booking_id"] == booking_id]
+        self.assertEqual(len(mine), 2)
+        self.assertTrue(all(job["attempts"] == 2 and job["status"] == "previewed" for job in mine))
+        self.call("/owner/slots/" + str(slot["id"]), {"action": "cancel"}, owner, expected=204)
+        self.assertEqual(self.call(path)[1]["received"], 0)
 
     def test_hold_expiry_frees_slot(self):
         slot = self.available_slot()
