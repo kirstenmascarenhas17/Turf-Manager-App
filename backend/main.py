@@ -177,7 +177,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         select(players).where(players.c.booking_id == booking["id"]).order_by(players.c.id)
     ).mappings().all()
     confirmed = [player["id"] for player in roster if player["status"] == "in"]
-    shares = split_shares(booking["total"], confirmed)
+    shares = split_shares(booking["total"], confirmed) if booking["status"] != "cancelled" else {}
     entries = received(connection, booking["id"])
     balances = {}
     for entry in entries:
@@ -234,6 +234,7 @@ def slot_views(connection, venue, owner=False):
     current = now()
     active = connection.execute(
         select(bookings).where(
+            bookings.c.court_id.in_(pitch_ids(venue)),
             bookings.c.status.in_(ACTIVE),
             (bookings.c.status != "held") | (bookings.c.expires > current),
         )
@@ -241,7 +242,8 @@ def slot_views(connection, venue, owner=False):
     by_slot = {item["slot_id"]: item for item in active}
     totals = {}
     if owner:
-        for item in connection.execute(select(ledger)).mappings():
+        scoped_ledger = select(ledger).join(bookings).where(bookings.c.court_id.in_(pitch_ids(venue)))
+        for item in connection.execute(scoped_ledger).mappings():
             totals[item["booking_id"]] = totals.get(item["booking_id"], 0) + net_amount(item)
     response = []
     for row in rows:

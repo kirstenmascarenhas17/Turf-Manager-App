@@ -6,6 +6,8 @@ import os
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from time import perf_counter
 from email.message import Message
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -103,12 +105,20 @@ class BookingFlow(unittest.TestCase):
     def test_concurrent_holds_and_idempotent_retry(self):
         slot = self.available_slot()
         payloads = [self.booking_payload(slot, "Organizer " + str(index)) for index in range(12)]
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            results = list(pool.map(
-                lambda body: self.call("/reservations", body, expected=(200, 409)), payloads,
-            ))
+        barrier = Barrier(len(payloads), timeout=15)
+
+        def compete(body):
+            barrier.wait()
+            return self.call("/reservations", body, expected=(200, 409))
+
+        started = perf_counter()
+        with ThreadPoolExecutor(max_workers=len(payloads)) as pool:
+            results = list(pool.map(compete, payloads))
+        elapsed = perf_counter() - started
         winners = [(body, result) for body, (status, result, _) in zip(payloads, results) if status == 200]
         self.assertEqual(len(winners), 1)
+        print(f"{engine.dialect.name}: {len(payloads)} requests, {len(winners)} hold, "
+              f"{len(results) - len(winners)} conflicts, {elapsed:.3f}s")
         body, original = winners[0]
         self.assertEqual(self.call("/reservations", body)[1], original)
         self.call("/games/" + original["key"], expected=404)
@@ -255,6 +265,7 @@ class BookingFlow(unittest.TestCase):
         self.assertTrue(all(job["attempts"] == 2 and job["status"] == "previewed" for job in mine))
         self.call("/owner/slots/" + str(slot["id"]), {"action": "cancel"}, owner, expected=204)
         self.assertEqual(self.call(path)[1]["received"], 0)
+        self.assertEqual(self.call("/owner/events", headers=owner)[0], 200)
 
     def test_hold_expiry_frees_slot(self):
         slot = self.available_slot()
