@@ -20,17 +20,6 @@ h1, h2, h3 { font-weight: 800; letter-spacing: -.055em; line-height: 1.05; }
 .hero h1 { font-family: "Barlow Condensed", "Arial Narrow", "DM Sans", sans-serif; text-transform: uppercase; font-size: clamp(3.5rem, 6.8vw, 6.25rem); line-height: .85; letter-spacing: -.025em; margin: 18px 0; }
 .hero h1 span { color: var(--accent); }
 .hero-copy > p:not(.kicker) { color: #e0eadf; margin: 0 0 24px; max-width: 29ch; }
-.pitch-art { position: absolute; inset: -12% -7% -22% 39%; transform: rotate(-13deg); opacity: .83; display: grid; place-items: center;
-  background: repeating-linear-gradient(90deg, #25543a 0 12.5%, #20492f 12.5% 25%); }
-.pitch-art::after { content: ""; position: absolute; inset: -1px; background: linear-gradient(90deg, #123323 0, transparent 33%); pointer-events: none; }
-.pitch-outline { position: relative; width: 83%; height: 73%; border: 2px solid #a7c2a3a8; }
-.pitch-outline i, .pitch-outline b { position: absolute; display: block; }
-.half { height: 100%; left: 50%; border-left: 2px solid #a7c2a3a8; }
-.circle { top: 50%; left: 50%; width: 22%; aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px solid #a7c2a3a8; border-radius: 50%; }
-.box { top: 25%; width: 15%; height: 50%; border: 2px solid #a7c2a3a8; }
-.box.left { left: -2px; } .box.right { right: -2px; }
-.ball { width: 13px; aspect-ratio: 1; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 5px #d8f85c3c; }
-.ball.one { left: 54%; top: 41%; } .ball.two { left: 67%; top: 69%; } .ball.three { left: 77%; top: 27%; }
 .availability { margin-top: 37px; }
 h2 { font-size: clamp(1.45rem, 3.6vw, 2.2rem); }
 h3 { font-size: 1.45rem; }
@@ -111,7 +100,6 @@ tr:last-child td { border-bottom: 0; }
   .shell { width: calc(100% - 32px); }
   .hero-copy { padding: 34px 26px; }
   .hero { min-height: 330px; }
-  .pitch-art { inset: -12% -39% -22% 34%; opacity: .62; }
   .pitch-grid, .game-grid { grid-template-columns: 1fr; }
   .owner-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -147,3 +135,38 @@ tr:last-child td { border-bottom: 0; }
 }
 
 .check-code { display: block; max-width: 180px; }
+
+.mobile-tabs { display: none; }
+.account-panel {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem;
+  margin: clamp(1rem, 6vw, 5rem) auto; max-width: 880px; align-items: start;
+}
+.player-card {
+  padding: clamp(1.5rem, 4vw, 3rem); border-radius: 20px; overflow-wrap: anywhere;
+  background: radial-gradient(circle at 100% 100%, transparent 29%, #d8f85c30 29% 29.5%, transparent 29.5% 44%, #d8f85c20 44% 44.5%, transparent 44.5%), linear-gradient(130deg, #103223, #205535);
+  color: white; display: grid; justify-items: start; gap: 1.2rem;
+}
+.player-card .kicker { color: var(--accent); }
+.player-card h1 { font-size: clamp(1.9rem, 4vw, 3.1rem); line-height: 1.05; letter-spacing: -.045em; }
+.player-card p { max-width: 34ch; }
+.account-form { display: grid; gap: 1rem; box-shadow: 0 10px 30px #163f2a08; }
+.account-form small { font-weight: 400; color: var(--muted); }
+.account-form select { font: inherit; padding: .7rem; border-radius: 8px; border: 1px solid #bdcabc; background: #fcfdfa; }
+.account-form button { min-height: 44px; }
+@media (max-width: 760px) {
+  .account-panel { grid-template-columns: minmax(0, 1fr); }
+  .head-inner nav > a:nth-child(-n+3) { display: none; }
+  .head-inner nav { gap: .65rem; }
+  .head-inner { flex-wrap: wrap; }
+  .mobile-tabs {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: .25rem;
+    position: fixed; inset: auto 0 0; z-index: 20; background: white;
+    border-top: 1px solid var(--line); padding: .35rem .5rem calc(.35rem + env(safe-area-inset-bottom));
+  }
+  .mobile-tabs a { display: grid; gap: .2rem; place-items: center; font-size: .75rem; padding: .4rem; border-radius: 12px; }
+  .mobile-tabs svg { width: 22px; height: 22px; stroke: currentColor; stroke-width: 1.8; fill: none; stroke-linejoin: round; }
+  .mobile-tabs a[aria-current] { background: #edf7d7; color: var(--green); }
+  body { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  .account-form input, .account-form select { font-size: 16px; }
+}

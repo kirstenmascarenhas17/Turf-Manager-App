@@ -1,22 +1,29 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#163f2a">
-  <title>Offline · Turf Manager</title>
-  <style>
-    body { margin: 0; padding: 2rem; font: 1rem/1.5 system-ui, sans-serif; color: #14251a; background: #f3f5ef; }
-    main { max-width: 32rem; margin: 12vh auto; }
-    a { display: inline-block; padding: .6rem .9rem; color: #172518; background: #d8f85c; border-radius: 8px; font-weight: 700; }
-  </style>
-</head>
-<body>
-  <main>
-    <p>Turf Manager</p>
-    <h1>You’re offline</h1>
-    <p>Reconnect to check pitch availability, manage a booking, or change your RSVP.</p>
-    <a href="/">Try again</a>
-  </main>
-</body>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Turf Manager</title>
+<style>
+body{margin:0;padding:2rem;font:1rem/1.5 system-ui;color:#102e22;background:#f3f7f4}
+main{max-width:32rem;margin:10vh auto}img{border-radius:20px}button{border:none;border-radius:12px;padding:.9rem 1.5rem;color:#102e22;background:#c4fa60;font:inherit;font-weight:700}
+.dark{background:#091711;color:#f1f8ef}
+</style>
+<main>
+<img width="86" height="86" src="/icon-192.png" alt="Turf Manager">
+<h1>You're offline</h1>
+<p>Reconnect to check pitch availability, manage a booking, or change your RSVP.</p>
+<button onclick="location.reload()">Try again</button>
+</main>
+<script>
+const lang=localStorage.getItem('language')
+const words={
+ hi:['इंटरनेट कनेक्शन नहीं है','उपलब्धता देखने, बुकिंग करने या जवाब देने के लिए फिर से कनेक्ट करें।','फिर कोशिश करें'],
+ mr:['इंटरनेट कनेक्शन नाही','उपलब्धता पाहण्यासाठी, बुकिंग करण्यासाठी किंवा उत्तर देण्यासाठी पुन्हा कनेक्ट करा.','पुन्हा प्रयत्न करा']
+}
+if(words[lang]){
+ document.documentElement.lang=lang
+ document.querySelectorAll('h1,p,button').forEach((element,i)=>element.textContent=words[lang][i])
+}
+if((localStorage.getItem('theme')|| (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))==='dark') document.body.className='dark'
+</script>
 </html>

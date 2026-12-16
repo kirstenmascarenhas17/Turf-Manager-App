@@ -1,10 +1,13 @@
-const money = (paise) => new Intl.NumberFormat('en-IN', {
+import { locale, t } from './locale'
+import { createContext } from 'react'
+export const Account = createContext(null)
+const money = (paise) => new Intl.NumberFormat(locale, {
   style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 ? 2 : 0,
 }).format(paise / 100)
 const venueKey = window.location.pathname === '/harbour' ? 'harbour' : 'five-yard'
 const tz = 'Asia/Kolkata'
-const dateFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
-const timeFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, hour: 'numeric', minute: '2-digit' })
+const dateFormat = new Intl.DateTimeFormat(locale, { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
+const timeFormat = new Intl.DateTimeFormat(locale, { timeZone: tz, hour: 'numeric', minute: '2-digit' })
 const dateKey = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
 const dateTime = (value) => new Date(value * 1000)
 const localTime = (value) => timeFormat.format(dateTime(value))
@@ -19,6 +22,8 @@ const labels = {
   completed: 'Completed', no_show: 'No-show', expired: 'Expired', cancelled: 'Cancelled',
 }
 
+for (const key of Object.keys(labels)) labels[key] = t(labels[key])
+
 async function api(path, { body, headers, method, signal } = {}) {
   const response = await fetch('/api' + path, {
     method: method || (body ? 'POST' : 'GET'),
@@ -30,7 +35,7 @@ async function api(path, { body, headers, method, signal } = {}) {
   const data = await response.json()
   if (!response.ok) {
     const message = typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg
-    throw Object.assign(new Error(message || 'The request could not be completed.'), { status: response.status })
+    throw Object.assign(new Error(t(message) || 'The request could not be completed.'), { status: response.status })
   }
   return data
 }
