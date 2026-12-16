@@ -1,0 +1,16 @@
+.smart {margin-top:1rem;display:grid;gap:.85rem;overflow-wrap:anywhere}
+details.smart {display:block}
+.smart summary {font-size:1rem;line-height:1.45}
+.smart summary::marker {color:var(--open)}
+.smart .ask {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.65rem}
+.smart .filters {display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) auto;gap:.75rem;align-items:end;margin-bottom:.8rem}
+.smart .filters label {margin:0;min-width:0}
+.smart select {font:inherit;min-height:42px;border:1px solid var(--line);border-radius:10px;padding:.5rem}
+.smart .answer {padding:1rem;background:var(--soft);border-radius:12px;display:grid;gap:.65rem;margin-top:.75rem;max-height:22rem;overflow:auto}
+.smart .answer strong {color:var(--open)}
+.smart .answer small,.smart small {color:var(--muted)}
+.smart .pick {width:100%;margin-top:.6rem;text-align:left;justify-content:space-between;flex-wrap:wrap;line-height:1.5}
+.vote-list {max-height:17rem;overflow:auto;margin-bottom:.75rem}
+.vote-list label {padding:.65rem;margin:0;border-bottom:1px solid var(--line)}
+.vote-list input {width:20px;height:20px;flex:none}
+@media(max-width:670px){.smart .filters{grid-template-columns:repeat(2,minmax(0,1fr))}.smart .pick{display:grid}.smart input{font-size:1rem}}

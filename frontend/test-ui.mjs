@@ -45,6 +45,18 @@ for (const lang of ['en','hi','mr']) {
   const server = await createServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'custom',optimizeDeps:{noDiscovery:true}})
   try {
     const {Calendar,Discovery,Skeleton,Preferences} = await server.ssrLoadModule('/src/Explore.jsx')
+    const {Assistant, Coach, Picks, Forecast} = await server.ssrLoadModule('/src/Smart.jsx')
+    const {classify} = await server.ssrLoadModule('/src/intents.js')
+    for (const [query, intent] of [
+      ['who hasn’t paid yet','unpaid'], ['who paid already','paid'], ['how much do I owe','mine'],
+      ['how much have we collected','total'], ['when is my next game','next'], ['past matches','history'],
+      ['what is the weather',null], ['मेरा हिस्सा','mine'], ['कोणाचे पैसे बाकी आहेत','unpaid'],
+      ['how many spots are left','spots'], ['refund policy','cancel']
+    ]) assert.equal(classify(query), intent, query)
+    assert.ok(render(Assistant,{games:[]}).includes('class="ask"'))
+    assert.ok(render(Picks,{date:'2027-01-02'}).includes('2027-01-02'))
+    assert.ok(render(Forecast).includes('<button'))
+    assert.ok(render(Coach,{game:{key:'game',count:0}}).includes('<h2'))
     const {t} = await server.ssrLoadModule('/src/locale.js')
     const {default:Profile} = await server.ssrLoadModule('/src/Profile.jsx')
     const {default:Invite} = await server.ssrLoadModule('/src/Invite.jsx')

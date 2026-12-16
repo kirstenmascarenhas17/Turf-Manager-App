@@ -1,3 +1,4 @@
+import { Assistant } from './Smart'
 import { Skeleton } from './Explore'
 import { t } from './locale'
 import { useContext, useEffect, useState } from 'react'
@@ -110,6 +111,7 @@ export function Organizer() {
     <p>{account ? t("Games you organized or joined") : t("Matches organized in this browser tab")}</p></div><a className="primary" href="/">{t("Book a pitch")}</a></div>
     {error && <p role="alert">{error}</p>}
     {!games && !error && <Skeleton/>}
+    {games && <Assistant games={games}/>}
     {games?.length === 0 && <p className="card">{t("Book your first match to start tracking attendance and payments.")}</p>}
     <div className="pitch-grid">{games?.map((game) => <article className="card" key={game.key}>
       <p className="kicker">{game.venue} · {labels[game.status]}</p>

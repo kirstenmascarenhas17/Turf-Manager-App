@@ -1,3 +1,4 @@
+import { Assistant, Coach, Forecast, Picks } from './Smart'
 import { Calendar, Preferences, Discovery, Skeleton } from './Explore'
 import Invite from './Invite'
 import { t } from './locale'
@@ -146,6 +147,10 @@ function BookPage() {
     api('/slots?venue=' + venueKey, { signal: controller.signal }).then((rows) => {
       const requested = new URLSearchParams(location.search).get('date')
       if (requested && rows.some(slot => dateKey.format(dateTime(slot.starts)) === requested)) setDate(requested)
+      const slot = Number(new URLSearchParams(location.search).get('slot'))
+      const match = rows.find(s => s.id === slot && dateKey.format(dateTime(s.starts)) === requested && s.status === 'open')
+      if (match) setSelection(match)
+      else if (slot) setError(t('This slot is no longer open. Choose another time.'))
       setSlots(rows)
       setLoading(false)
     }).catch((problem) => {
@@ -157,8 +162,8 @@ function BookPage() {
     return () => controller.abort()
   }, [])
   useEffect(() => {
-    if (!loading && location.hash === '#availability') document.getElementById('availability')?.scrollIntoView()
-  }, [loading])
+    if (!loading && !selection && location.hash === '#availability') document.getElementById('availability')?.scrollIntoView()
+  }, [loading, selection])
   const selectedDay = slots.filter((slot) => dateKey.format(dateTime(slot.starts)) === date)
   const pitches = [...new Set(selectedDay.map((slot) => slot.pitch))]
 
@@ -171,6 +176,7 @@ function BookPage() {
       <PitchArt/>
     </section>
 
+    <Picks key={date} date={date} choose={setSelection} current={venueKey}/>
     <Discovery slots={slots} date={date}/>
     <section className="availability" id="availability">
       <div className="section-heading"><div><p className="kicker">{t("Pitch availability")}</p><h2>{t("Pick a kick-off time")}</h2></div><a className="secondary" href={venueKey === 'harbour' ? '/' : '/harbour'}>
@@ -351,6 +357,9 @@ function GamePage({ gameKey }) {
           {game.unassigned_credit > 0 && <Notice>{t("Organizer advance credit")} {money(game.unassigned_credit)}</Notice>}
         </section>}
       </div>
+      {(game.manage || game.player) && <Assistant games={[game]} single/>}
+      {(game.manage || game.player?.status === 'in') && ['confirmed','completed'].includes(game.status) &&
+        <Coach game={game} manager={manager} player={playerToken || game.player_token}/>}
       {game.manage && isOpen && <MatchTools game={game} manager={manager} reload={reload}/>}
       {game.manage && game.settlements.length > 0 && <details className="card roster">
         <summary>{t("Payment history (")}{game.settlements.length})</summary>
@@ -508,6 +517,7 @@ function OwnerPage() {
       {!history.events.length && <p>{t("No test gateway events.")}</p>}
       {history.events.map((item, index) => <p key={index}>{item.organizer} · {money(item.amount)} · {item.status}</p>)}
     </section>}
+    <Forecast/>
     <Operations/>
     </>}
     <section className="card roster"><h2>{t("Pitch calendar")}</h2><Calendar rows={rows} date={date} onChange={(value) => { setDate(value); setManual(null) }}/>
