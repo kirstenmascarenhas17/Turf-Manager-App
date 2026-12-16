@@ -14,13 +14,12 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import and_, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from owners import VENUES, login, pitch_ids, require_owner, revoke
 from store import IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Key = Annotated[str, StringConstraints(min_length=16, max_length=80)]
 ACTIVE = ("held", "confirmed", "blocked", "completed", "no_show")
-OWNER_PIN = os.getenv("TURF_OWNER_PIN", "246810")
-OWNER_SESSION = secrets.token_urlsafe(32)
 DEMO_OTP = "123456"
 HOLD_SECONDS = 10 * 60
 
@@ -42,7 +41,9 @@ app = FastAPI(title="Turf Manager", lifespan=lifespan)
 
 
 class OwnerLogin(BaseModel):
-    pin: Annotated[str, StringConstraints(max_length=64)]
+    pin: str = Field(default="", max_length=64)
+    email: str = Field(default="", max_length=160)
+    password: str = Field(default="", max_length=256)
 
 
 class Reservation(BaseModel):
@@ -85,11 +86,6 @@ def token():
 
 def equal_secret(value, expected):
     return bool(value and secrets.compare_digest(value.encode(), expected.encode()))
-
-
-def require_owner(owner_session):
-    if not equal_secret(owner_session, OWNER_SESSION):
-        fail(401, "Open the owner desk with the demo PIN.")
 
 
 def one(connection, query, message):
@@ -185,6 +181,7 @@ def game_view(connection, booking, manager=None, viewer=None):
     if own is None and managing:
         own = next((player for player in roster if player["organizer"]), None)
     return {
+        "venue": next(name for name, ids in VENUES.values() if court["id"] in ids),
         "key": booking["share_token"], "status": booking["status"], "starts": booking["starts"],
         "ends": booking["ends"], "expires": booking["expires"], "pitch": court["name"],
         "capacity": court["capacity"], "total": booking["total"], "advance": booking["advance"],
@@ -198,10 +195,11 @@ def game_view(connection, booking, manager=None, viewer=None):
     }
 
 
-def slot_views(connection, owner=False):
+def slot_views(connection, venue, owner=False):
     rows = connection.execute(
         select(slots, courts.c.name.label("pitch"), courts.c.price, courts.c.capacity)
-        .join(courts, courts.c.id == slots.c.court_id).order_by(slots.c.starts, courts.c.id)
+        .join(courts, courts.c.id == slots.c.court_id)
+        .where(courts.c.id.in_(pitch_ids(venue))).order_by(slots.c.starts, courts.c.id)
     ).mappings().all()
     current = now()
     active = connection.execute(
@@ -219,7 +217,7 @@ def slot_views(connection, owner=False):
     for row in rows:
         booking = by_slot.get(row["id"])
         status = booking["status"] if booking else ("past" if row["starts"] <= current else "open")
-        item = {**row, "status": status, "ended": row["ends"] <= current}
+        item = {**row, "venue": VENUES[venue][0], "status": status, "ended": row["ends"] <= current}
         if owner and booking:
             item.update(
                 booking_total=booking["total"], received=totals.get(booking["id"], 0),
@@ -236,36 +234,37 @@ def health():
 
 
 @app.get("/api/slots")
-def public_slots():
+def public_slots(venue: str = "five-yard"):
     with engine.connect() as connection:
-        return slot_views(connection)
+        return slot_views(connection, venue)
 
 
 @app.post("/api/owner/login", status_code=204)
 def owner_login(body: OwnerLogin, response: Response):
-    if not equal_secret(body.pin, OWNER_PIN):
-        fail(401, "That PIN did not match.")
-    response.set_cookie("turf_owner", OWNER_SESSION, httponly=True, samesite="strict", max_age=28800)
+    value = login(body.email, body.password, body.pin)
+    response.set_cookie("turf_owner", value, httponly=True, samesite="strict",
+                        secure=os.getenv("TURF_HOSTED") == "1", max_age=28800)
 
 
 @app.post("/api/owner/logout", status_code=204)
-def owner_logout(response: Response):
+def owner_logout(response: Response, turf_owner: Annotated[str | None, Cookie()] = None):
+    revoke(turf_owner)
     response.delete_cookie("turf_owner")
 
 
 @app.get("/api/owner/slots")
 def owner_slots(turf_owner: Annotated[str | None, Cookie()] = None):
-    require_owner(turf_owner)
+    venue = require_owner(turf_owner)
     with engine.connect() as connection:
-        return slot_views(connection, owner=True)
+        return slot_views(connection, venue, owner=True)
 
 
 @app.post("/api/owner/pitches/{court_id}/price", status_code=204)
 def set_pitch_price(court_id: int, body: PitchPrice, turf_owner: Annotated[str | None, Cookie()] = None):
-    require_owner(turf_owner)
+    venue = require_owner(turf_owner)
     with transaction() as connection:
         changed = connection.execute(
-            update(courts).where(courts.c.id == court_id).values(price=body.hourly_rupees * 100)
+            update(courts).where(courts.c.id == court_id, courts.c.id.in_(pitch_ids(venue))).values(price=body.hourly_rupees * 100)
         )
         if changed.rowcount != 1:
             fail(404, "Pitch not found.")
@@ -281,9 +280,11 @@ def create_booking(connection, slot, status, organizer, **values):
 
 @app.post("/api/owner/slots/{slot_id}", status_code=204)
 def change_slot(slot_id: int, body: SlotChange, turf_owner: Annotated[str | None, Cookie()] = None):
-    require_owner(turf_owner)
+    venue = require_owner(turf_owner)
     with transaction() as connection:
         slot = lock_slot(connection, slot_id)
+        if slot["court_id"] not in pitch_ids(venue):
+            fail(404, "Slot not found.")
         expire(connection, slot_id)
         existing = slot_booking(connection, slot_id)
         if body.action in ("block", "manual"):
