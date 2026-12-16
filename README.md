@@ -4,6 +4,19 @@ Turf Manager is a mobile-friendly football booking and cost-sharing app. The dem
 
 **Booking race result** — 12 synchronized requests targeted the same slot on SQLite. One acquired the hold and 11 returned HTTP 409. The test releases all contenders from a barrier, retries the winning request, and checks that the same reservation comes back. This is a correctness check on the local demo, not a throughput benchmark.
 
+## Local match intelligence
+
+The features run in the browser and FastAPI without external AI credentials. The assistant matches questions to examples using TF-IDF similarity. It reads only the games already visible to the viewer and cannot change bookings or transfer money. Text summaries and owner advice use data-driven templates, not a cloud language model.
+
+- **My games** or a match page — open the payment assistant. Try “Who has not paid?”, “My share”, “How much have we collected?” or “Upcoming bookings”. Individual balances are available only to organizers. The assistant covers a small set of questions, not arbitrary date filters or database queries.
+- **Find my best pitch** — select a date and enter group size, preferred kickoff and optional total budget. The ranking uses time, unused capacity, price and up to 30 past bookings for signed-in players. A selection opens the normal reservation form. It does not reserve or charge automatically.
+- **Match planner** — organizers see a proposed split for two or more confirmed players. The optimizer searches equal or near-equal team sizes and balances estimated performance and positions. Ratings follow signed-in profiles. Guests and unrated players start at 3/5. Two neutral observations smooth early ratings. Suggestions can change as players join.
+- **Next match availability** — confirmed players select open future slots on the same pitch. Saving replaces their previous choices for this squad. Refresh to see the highest overlap. Ties favour familiar kickoff times and weekdays. Organizers can review a booking for the suggested slot. The vote itself creates no hold.
+- **Match recap** — after the booking ends, the panel shows recorded check-ins and payments. The organizer can add the final A/B score and optional private ratings from one to five. The recap then includes the result. Missing check-ins are not proof of absence.
+- **Owner desk** — request a seven-day estimate of booked pitch slots. Confirmed bookings count directly. Other slots use weekday/hour occupancy over up to 84 days, smoothed toward venue occupancy with four prior observations. Blocked slots are excluded. The estimate needs eight past slots. Window comparisons require at least two past observations per window. Suggestions consider cancellations, no-shows, strong and weak periods. This estimates booked inventory, not unmet demand or guaranteed revenue.
+
+Use persistent storage to accumulate history. The isolated demo starts empty on every restart. SQLite creates the new tables at startup. PostgreSQL installations should upgrade through revision `0005_match_intelligence`.
+
 ## Booking interface
 
 Choose English, Hindi or Marathi in the header. The app remembers language and theme choices on this device. The first visit uses the device colour scheme. Browser motion preferences also apply.
