@@ -1,6 +1,12 @@
 # Turf Manager
 
-Turf Manager is a mobile-friendly football booking and cost-sharing app. Five Yard Football Club is a fictional Mumbai venue with 5-a-side and 6-a-side pitches.
+Turf Manager is a mobile-friendly football booking and cost-sharing app. The demo uses two fictional Mumbai venues. Five Yard Football Club has 5-a-side and 6-a-side pitches. Harbour Football Park has a separate calendar and owner account.
+
+**Booking race result** — 12 synchronized requests targeted the same slot on SQLite. One acquired the hold and 11 returned HTTP 409. The test releases all contenders from a barrier, retries the winning request, and checks that the same reservation comes back. This is a correctness check on the local demo, not a throughput benchmark.
+
+## Quick walkthrough
+
+After installing dependencies and building the frontend below, run `python scripts/demo.py`. Open [the fresh demo](http://127.0.0.1:8790) or [Harbour](http://127.0.0.1:8790/harbour). Stop with Ctrl+C and restart for a clean walkthrough. The temporary database is independent of saved bookings.
 
 ## Run the demo
 
@@ -31,13 +37,36 @@ flowchart LR
     Web["React booking, game and owner pages"] --> API["FastAPI routes"]
     API --> Tx["Booking and payment transactions"]
     Tx --> DB["PostgreSQL or local SQLite"]
+    Worker["Reminder worker"] --> DB
+    Checkout["Razorpay test webhook"] --> API
     API --> Ledger["Append-only payment events"]
     Ledger --> DB
 ```
 
 The local demo serializes writes with SQLite transactions. Its triggers enforce non-overlapping active bookings and an append-only ledger. In PostgreSQL the API locks the slot row and the initial Alembic migration adds an exclusion constraint on overlapping active court bookings. Late advances are rejected, each demo payment has a unique event key, and RSVP and payment writes use the same slot lock. The PostgreSQL migration also prevents ledger row updates and deletes.
 
-Date and time are displayed in IST. Payment confirmation and OTP are simulated. Keep this demo on loopback. The owner PIN, single venue, and local payment endpoint are for demonstrations. Live gateway callbacks, owner onboarding, refund settlement, automated messaging and hosted deployment require separate implementation and configuration.
+Date and time are displayed in IST. Payment confirmation and OTP are simulated. Keep this demo on loopback. The PIN opens Five Yard locally. Owner accounts use scrypt password hashes and expiring, revocable sessions. Provision one account per venue using the commands below. Each command prompts privately for a password.
+
+```powershell
+python backend/owners.py owner@example.test five-yard
+python backend/owners.py harbour@example.test harbour
+```
+
+Use the normal persistent server for provisioned accounts. Open `/owner` and enter the email to reveal password sign-in. Owners can save a daytime rate, a rate from 6 PM IST and a cancellation window per pitch. Each booking stores its price and policy at reservation time. Simulated cancellations before kick-off refund player shares, with the advance retained inside the cutoff. The payment log records reversals as additional entries.
+
+## Background reminders
+
+Start the server first, then run `python backend/worker.py` in another terminal against the same database. Use `--once` for a single pass. The worker checks every 30 seconds. Confirmations schedule future 24-hour and 3-hour jobs. The owner desk shows previews, attempts are capped at three, and cancelled or past games are skipped. WhatsApp sharing opens a draft. No automated messages go to real recipients.
+
+## Payment testing
+
+The default checkout simulates payments. To exercise Razorpay with a test account, set `TURF_CHECKOUT=razorpay-test`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in the server environment. Use test credentials only. Configure the test dashboard to send `payment.failed`, `payment.captured` and `refund.processed` to the public HTTPS endpoint `/api/razorpay/webhook`.
+
+The API creates orders and verifies HMAC-SHA256 against the original webhook bytes. It deduplicates captures by payment ID and refunds by refund ID. A late capture or changed balance enters review. Check owner payment events before resolving it manually. Gateway refunds must be initiated in the provider dashboard. The demo blocks owner cancellation for bookings with gateway orders. Live settlement, production OTP, and automatic payouts are outside this build.
+
+## Container deployment
+
+Build the root Dockerfile. Set `DATABASE_URL` to a managed PostgreSQL database that allows the btree_gist extension. Use HTTPS termination and route traffic to the configured PORT (default 8000). The container applies migrations on startup and disables PIN sign-in. Provision owners from a service shell with the commands above. Run a separate worker with `python backend/worker.py` using the same database after migration. Use fictional demo data. The shared game URL is a bearer link, and self-service owner registration, rate limiting and production OTP delivery are pending.
 
 ## Run with PostgreSQL
 
@@ -59,3 +88,10 @@ npm --prefix frontend run build
 Run `python backend/test_flow.py -v` for the booking, owner and payment checks. The suite creates a temporary SQLite database when no `DATABASE_URL` is set. For a disposable PostgreSQL database, apply the migration first and set `TURF_TEST_DATABASE=1`. The GitHub Actions workflow uses PostgreSQL.
 
 To start the demo afresh without touching existing data, set `DATABASE_URL` to a new SQLite path before starting the server.
+
+
+## Browser recording
+
+The CI workflow rebuilds the schema, checks migration rollback and reapplication, and runs the API suite on PostgreSQL. The browser job uses Playwright to exercise booking, mobile RSVP, checkout, owner sign-in and the reminder log. A successful run attaches the organizer and player WebM recordings as `football-demo`.
+
+For a local recording, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Start `python scripts/demo.py` and run `python scripts/walkthrough.py` in a second terminal. Recordings are written under `walkthrough/`.
