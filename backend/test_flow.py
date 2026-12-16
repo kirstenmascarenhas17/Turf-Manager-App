@@ -22,7 +22,7 @@ if not os.getenv("DATABASE_URL"):
     os.environ["DATABASE_URL"] = "sqlite:///" + (test_directory.name.replace(chr(92), "/")) + "/turf.sqlite3"
 
 from main import app
-from store import bookings, engine, ledger, transaction
+from store import bookings, engine, ledger, queue, transaction
 
 
 def key():
@@ -57,10 +57,10 @@ class BookingFlow(unittest.TestCase):
 
             await app({
                 "type": "http", "method": "POST" if body is not None else "GET",
-                "path": path if web else "/api" + path, "headers": [
+                "path": path if web else "/api" + path.partition("?")[0], "headers": [
                     (name.lower().encode(), value.encode()) for name, value in request_headers.items()
                 ],
-                "scheme": "http", "query_string": b"", "server": ("localhost", 8000),
+                "scheme": "http", "query_string": path.partition("?")[2].encode(), "server": ("localhost", 8000),
             }, receive, send)
             return result["status"], response_body, response_headers
 
@@ -274,6 +274,74 @@ class BookingFlow(unittest.TestCase):
         self.call("/reservations", body, expected=409)
         body["expected_total"] = slot["price"]
         self.call("/reservations", body)
+
+    def test_waitlist_expiry_and_substitute_race(self):
+        slot, path, manager = self.create_game()
+        def join(name, status="in", **extra):
+            return self.call(path + "/rsvp", dict(name=name, status=status, **extra))[1]["player_token"]
+
+        team = [join(str(index)) for index in range(slot["capacity"] - 1)]
+        first = join("First", "waiting")
+        second = join("Second", "waiting")
+        join("Leaver", "out", player_token=team[0])
+        def offer(value):
+            return self.call(path, headers={"X-Game-Player": value})[1]["player"]["offer"]
+        self.assertTrue(offer(first)["expires"])
+        self.assertFalse(offer(second)["expires"])
+        self.call(path + "/rsvp", {"name": "Jump", "status": "in"}, expected=409)
+        with transaction() as db:
+            db.execute(update(queue).where(queue.c.expires.is_not(None)).values(expires=1))
+        self.assertTrue(offer(second)["expires"])
+        join("Second", player_token=second)
+        join("Out", "out", player_token=team[1])
+        code = self.call(path + "/substitute", {"create": True}, manager)[1]["code"]
+        def claim(index):
+            return self.call(path + "/rsvp", {"name": str(index), "status": "in", "substitute": code},
+                             expected=(200, 409))[0]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(claim, range(4)))
+        self.assertEqual(results.count(200), 1)
+        self.assertEqual(self.call(path)[1]["count"], slot["capacity"])
+
+    def test_weekly_conflicts_and_cancellation(self):
+        _, path, manager = self.create_game()
+        body = {"weeks": 2}
+        preview = self.call(path + "/repeat", body, manager)[1]
+        self.assertTrue(all(item["open"] for item in preview))
+        body["prices"] = [item["price"] for item in preview]
+        games = self.call(path + "/repeat", body, manager)[1]
+        self.assertEqual(len(games), 2)
+        self.call(path + "/repeat", body, manager, expected=409)
+        first = games[0]
+        self.call("/games/" + first["key"] + "/cancel", {"ok": True},
+                  {"X-Game-Manager": first["manager"]}, expected=204)
+        self.assertEqual(self.call("/games/" + games[1]["key"])[1]["status"], "confirmed")
+        self.call(path + "/cancel?following=true", {"ok": True}, manager, expected=204)
+        self.assertEqual(self.call("/games/" + games[1]["key"])[1]["status"], "cancelled")
+
+    def test_staff_attendance_reports_and_sample(self):
+        from owners import provision
+        password = key()
+        email = "staff@example.test"
+        provision(email, "five-yard", password, is_staff=True)
+        headers = self.call("/owner/login", {"email": email, "password": password}, expected=204)[2]
+        auth = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+        for target in ("report", "events", "activity"):
+            self.call("/owner/" + target, headers=auth, expected=403)
+        self.call("/owner/pitches/1/price", {"hourly_rupees": 500}, auth, expected=403)
+        self.assertNotIn("received", self.call("/owner/slots", headers=auth)[1][0])
+        sample = self.call("/demo/player", {"create": True})[1]["key"]
+        path = "/checkin/" + sample
+        self.call(path, expected=401)
+        roster = self.call(path, headers=auth)[1]["players"]
+        self.assertEqual(len(roster), 9)
+        for _ in range(2):
+            self.call(path + "/" + str(roster[0]["id"]), {"ok": True}, auth, expected=204)
+        self.assertTrue(self.call(path, headers=auth)[1]["players"][0]["created"])
+        cookie = self.call("/owner/login", {"pin": os.getenv("TURF_OWNER_PIN", "246810")}, expected=204)[2]
+        owner = {"Cookie": cookie["Set-Cookie"].split(";")[0]}
+        self.assertTrue(self.call("/owner/report", headers=owner)[1])
+        self.assertEqual(self.call("/owner/activity", headers=owner)[1][0]["actor"], email)
 
     def test_hold_expiry_frees_slot(self):
         slot = self.available_slot()
