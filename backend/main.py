@@ -221,6 +221,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         "available": available, "waiting": len(offers),
         "substitute": invite.code if managing and invite else None,
         "count": len(confirmed), "manage": managing,
+        "ended": booking["ends"] <= now(), "upcoming": booking["starts"] > now(),
         "rsvp_open": booking["status"] == "confirmed" and booking["starts"] > now(),
         "settlements": [
             {"kind": entry["kind"], "amount": net_amount(entry)}

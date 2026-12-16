@@ -98,8 +98,11 @@ def forecast(db, court_ids, now):
     future = []
     occupied = {}
     cancelled = 0
+    no_shows = 0
     for b in db.execute(select(bookings).where(bookings.c.court_id.in_(court_ids),
             bookings.c.starts >= now-84*86400, bookings.c.starts < now+7*86400)):
+        if b.status == "no_show" and b.ends <= now:
+            no_shows += 1
         if b.status == "cancelled" and b.starts < now:
             cancelled += 1
         if b.status in ("confirmed", "completed", "no_show", "blocked") or (
@@ -118,7 +121,7 @@ def forecast(db, court_ids, now):
             base.append(taken)
         elif s.starts > now:
             future.append((s.starts, key, state))
-    output = dict(history=len(base), booked=sum(base), cancelled=cancelled, upcoming=len(future),
+    output = dict(no_shows=no_shows, history=len(base), booked=sum(base), cancelled=cancelled, upcoming=len(future),
                   secured=sum(state == "confirmed" for _, _, state in future), expected=None, windows=[])
     if len(base) < 8 or not future:
         return output
@@ -128,7 +131,7 @@ def forecast(db, court_ids, now):
         sample = past[key]
         probability = (sum(sample)+4*prior)/(len(sample)+4)
         expected += 1 if state == "confirmed" else probability
-        if not state and sample:
+        if not state and len(sample) >= 2:
             output["windows"].append(dict(starts=start, chance=round(100*probability), samples=len(sample)))
     output["expected"] = round(expected, 1)
     windows = sorted({w["starts"]: w for w in output["windows"]}.values(), key=lambda w: w["chance"])

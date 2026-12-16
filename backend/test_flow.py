@@ -132,6 +132,12 @@ class BookingFlow(unittest.TestCase):
             self.assertEqual(summary["score"], [3, 1])
             self.assertNotIn("players", summary)
             self.assertEqual(self.call("/suggestions?date="+date, headers=auth)[1]["history"], 1)
+        later = next(s for s in self.call("/slots")[1] if s["status"] == "open" and s["starts"] > slot["ends"])
+        replay = self.call("/reservations", self.booking_payload(later), auth)[1]
+        path = "/games/"+replay["key"]
+        access = {"X-Game-Manager": replay["manager"]}
+        self.call(path+"/payments", dict(event_key=key(), expected_amount=later["price"]//4), access, expected=204)
+        self.assertEqual(self.call(path+"/coach", headers=access)[1]["experienced"], 1)
         self.call("/owner/forecast", expected=401)
         h = self.call("/owner/login", {"pin": os.getenv("TURF_OWNER_PIN", "246810")}, expected=204)[2]
         with patch("main.now", return_value=slot["ends"]+86400*8):
