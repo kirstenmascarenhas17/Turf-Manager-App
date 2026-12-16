@@ -267,6 +267,14 @@ class BookingFlow(unittest.TestCase):
         self.assertEqual(self.call(path)[1]["received"], 0)
         self.assertEqual(self.call("/owner/events", headers=owner)[0], 200)
 
+    def test_stale_price_releases_slot(self):
+        slot = self.available_slot()
+        body = self.booking_payload(slot)
+        body["expected_total"] = slot["price"] + 100
+        self.call("/reservations", body, expected=409)
+        body["expected_total"] = slot["price"]
+        self.call("/reservations", body)
+
     def test_hold_expiry_frees_slot(self):
         slot = self.available_slot()
         result = self.call("/reservations", self.booking_payload(slot))[1]

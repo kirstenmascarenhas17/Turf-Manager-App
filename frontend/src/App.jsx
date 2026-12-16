@@ -6,7 +6,6 @@ const money = (paise) => new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 ? 2 : 0,
 }).format(paise / 100)
 const venueKey = window.location.pathname === '/harbour' ? 'harbour' : 'five-yard'
-const venueName = venueKey === 'harbour' ? 'Harbour Football Park' : 'Five Yard Football Club'
 const tz = 'Asia/Kolkata'
 const dateFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
 const timeFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, hour: 'numeric', minute: '2-digit' })
@@ -101,7 +100,7 @@ function BookingForm({ slot, onClose }) {
     setError('')
     try {
       const booking = await api('/reservations', {
-        body: { slot_id: slot.id, name, phone, otp, playing, request_key: requestKey },
+        body: { slot_id: slot.id, expected_total: slot.price, name, phone, otp, playing, request_key: requestKey },
       })
       sessionStorage.setItem('manager:' + booking.key, booking.manager)
       window.location.assign('/game/' + booking.key)
@@ -128,7 +127,7 @@ function BookingForm({ slot, onClose }) {
         <label>Verification code<input value={otp} onChange={(e) => setOTP(e.target.value)} inputMode="numeric"
           autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder="123456" required/></label>
       </div>
-      <p className="input-help">Use demo code <strong>123456</strong>. No SMS is sent.</p>
+      <p className="input-help">Try 9000000000 and code <strong>123456</strong>. Use fictional details. No SMS is sent.</p>
       <label className="check"><input type="checkbox" checked={playing} onChange={(e) => setPlaying(e.target.checked)}/> Count me as a player</label>
       <Notice error>{error}</Notice>
       <button className="primary" disabled={busy}>{busy ? 'Holding slot…' : 'Hold slot and continue'} <span aria-hidden="true">→</span></button>
@@ -416,7 +415,7 @@ function OwnerPage() {
   }
 
   if (!rows) return <section className="card narrow owner-login">
-    <p className="kicker">{venueName}</p><h1>Owner desk</h1>
+    <p className="kicker">Turf Manager</p><h1>Owner desk</h1>
     <form onSubmit={login}>
       <label>Owner email<input type="email" required={hosted} value={email} autoComplete="username" onChange={(e) => setEmail(e.target.value)}/></label>
       {email || hosted ? <label>Password<input type="password" value={password} autoComplete="current-password" required onChange={(e) => setPassword(e.target.value)}/></label> :

@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from worker import schedule
 from store import gateway_events, orders, reminders
 from owners import VENUES, login, pitch_ids, require_owner, revoke
-from store import policies, rules, IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
+from store import policies, rules, IST, bookings, courts, engine, ledger, players, prepare_sqlite, ensure_calendar, slots, transaction
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Key = Annotated[str, StringConstraints(min_length=16, max_length=80)]
@@ -37,8 +37,7 @@ async def lifespan(_):
         raise RuntimeError("Hosted demos require a PostgreSQL DATABASE_URL.")
     if engine.dialect.name == "sqlite":
         prepare_sqlite()
-    with transaction() as connection:
-        seed(connection)
+    ensure_calendar(datetime.now(IST).date())
     yield
 
 
@@ -57,6 +56,7 @@ class Reservation(BaseModel):
     phone: Annotated[str, StringConstraints(pattern=r"^[6-9][0-9]{9}$")]
     otp: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
     playing: bool = True
+    expected_total: int | None = None
     request_key: Key
 
 
@@ -267,6 +267,7 @@ def health():
 
 @app.get("/api/slots")
 def public_slots(venue: str = "five-yard"):
+    ensure_calendar(datetime.now(IST).date())
     with engine.connect() as connection:
         return slot_views(connection, venue)
 
@@ -287,6 +288,7 @@ def owner_logout(response: Response, turf_owner: Annotated[str | None, Cookie()]
 @app.get("/api/owner/slots")
 def owner_slots(turf_owner: Annotated[str | None, Cookie()] = None):
     venue = require_owner(turf_owner)
+    ensure_calendar(datetime.now(IST).date())
     with engine.connect() as connection:
         return slot_views(connection, venue, owner=True)
 
@@ -398,6 +400,10 @@ def reserve(body: Reservation):
                 connection, slot, "held", body.name,
                 expires=now() + HOLD_SECONDS, request_key=body.request_key,
             )
+            if body.expected_total is not None:
+                total = connection.scalar(select(bookings.c.total).where(bookings.c.id == booking_id))
+                if body.expected_total != total:
+                    fail(409, "The rate changed. Refresh availability and check the new price.")
             if body.playing:
                 insert_id(connection, players, booking_id=booking_id, name=body.name,
                           token=token(), status="in", organizer=1)

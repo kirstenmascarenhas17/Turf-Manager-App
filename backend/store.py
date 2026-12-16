@@ -1,6 +1,7 @@
 import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -124,7 +125,13 @@ def prepare_sqlite():
             """)
 
 
-def seed(connection):
+@lru_cache(maxsize=1)
+def ensure_calendar(day):
+    with transaction() as db:
+        seed(db, day)
+
+
+def seed(connection, today=None):
     if connection.dialect.name == 'postgresql':
         from sqlalchemy.dialects.postgresql import insert as upsert
     else:
@@ -135,7 +142,7 @@ def seed(connection):
         {"id": 2, "name": "Pitch B", "capacity": 12, "price": 150000},
         {"id": 3, "name": "Harbour Pitch", "capacity": 12, "price": 180000},
     ])
-    today = datetime.now(IST).date()
+    today = today or datetime.now(IST).date()
     available = []
     for offset in range(8):
         day = today + timedelta(days=offset)
