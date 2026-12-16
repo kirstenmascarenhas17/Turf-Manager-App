@@ -33,6 +33,8 @@ def now():
 
 @asynccontextmanager
 async def lifespan(_):
+    if os.getenv("TURF_HOSTED") == "1" and engine.dialect.name != "postgresql":
+        raise RuntimeError("Hosted demos require a PostgreSQL DATABASE_URL.")
     if engine.dialect.name == "sqlite":
         prepare_sqlite()
     with transaction() as connection:
@@ -222,10 +224,11 @@ def quote(court, start, rule):
 
 
 def slot_views(connection, venue, owner=False):
+    midnight = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
     rows = connection.execute(
         select(slots, courts.c.name.label("pitch"), courts.c.price, courts.c.capacity)
         .join(courts, courts.c.id == slots.c.court_id)
-        .where(courts.c.id.in_(pitch_ids(venue))).order_by(slots.c.starts, courts.c.id)
+        .where(courts.c.id.in_(pitch_ids(venue)), slots.c.starts >= int(midnight.timestamp())).order_by(slots.c.starts, courts.c.id)
     ).mappings().all()
     settings = {row.court_id: row for row in connection.execute(select(rules))}
     current = now()
@@ -257,7 +260,7 @@ def slot_views(connection, venue, owner=False):
 
 @app.get("/api/health")
 def health():
-    return {"database": engine.dialect.name, "mode": "local-demo"}
+    return {"database": engine.dialect.name, "mode": "hosted-demo" if os.getenv("TURF_HOSTED") == "1" else "local-demo"}
 
 
 @app.get("/api/slots")

@@ -13,6 +13,9 @@ IST = ZoneInfo("Asia/Kolkata")
 DATABASE_URL = os.getenv(
     "DATABASE_URL", f"sqlite:///{Path(__file__).with_name('turf.sqlite3').as_posix()}"
 )
+for prefix in ("postgres://", "postgresql://"):
+    if DATABASE_URL.startswith(prefix):
+        DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len(prefix):]
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 metadata = MetaData()
 

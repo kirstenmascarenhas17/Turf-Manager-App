@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!backend/
+!backend/*.py
+!backend/*.txt
+!backend/alembic.ini
+!backend/migrations/
+!backend/migrations/**/*.py
+!backend/migrations/env.py
+!frontend/
+!frontend/package*.json
+!frontend/index.html
+!frontend/vite.config.js
+!frontend/src/
+!frontend/src/**
+!frontend/public/
+!frontend/public/**
