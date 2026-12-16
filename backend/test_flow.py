@@ -174,6 +174,21 @@ class BookingFlow(unittest.TestCase):
             booking_id = connection.scalar(select(bookings.c.id).where(bookings.c.share_token == path.rsplit("/", 1)[1]))
             connection.execute(update(ledger).where(ledger.c.booking_id == booking_id).values(amount=1))
 
+    def test_tenant_boundaries_and_logout(self):
+        from owners import provision
+        email = "harbour@example.test"
+        password = key()
+        provision(email, "harbour", password)
+        headers = self.call("/owner/login", {"email": email, "password": password}, expected=204)[2]
+        auth = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+        rows = self.call("/owner/slots", headers=auth)[1]
+        self.assertEqual({row["court_id"] for row in rows}, {3})
+        other = self.available_slot()
+        self.call(f"/owner/slots/{other['id']}", {"action": "block"}, auth, expected=404)
+        self.call("/owner/pitches/1/price", {"hourly_rupees": 800}, auth, expected=404)
+        self.call("/owner/logout", {"logout": True}, auth, expected=204)
+        self.call("/owner/slots", headers=auth, expected=401)
+
     def test_hold_expiry_frees_slot(self):
         slot = self.available_slot()
         result = self.call("/reservations", self.booking_payload(slot))[1]
