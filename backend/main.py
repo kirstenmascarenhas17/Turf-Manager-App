@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from roster import vacancies, update_queue
+from store import arrivals, invites
 from worker import schedule
 from store import gateway_events, orders, reminders
 from owners import VENUES, login, pitch_ids, require_owner, revoke
@@ -62,7 +64,8 @@ class Reservation(BaseModel):
 
 class RSVP(BaseModel):
     name: Name
-    status: Literal["in", "out"]
+    status: Literal["in", "out", "waiting"]
+    substitute: Key | None = None
     player_token: Key | None = None
 
 
@@ -173,6 +176,9 @@ def game_view(connection, booking, manager=None, viewer=None):
     if booking["status"] in ("held", "expired", "blocked") and not managing:
         fail(404, "This game link is not available yet.")
     court = get_court(connection, booking["court_id"])
+    available, offers, invite = 0, {}, None
+    if booking["status"] == "confirmed" and booking["starts"] > now():
+        available, offers, invite = vacancies(connection, booking, court["capacity"], now())
     roster = connection.execute(
         select(players).where(players.c.booking_id == booking["id"]).order_by(players.c.id)
     ).mappings().all()
@@ -189,7 +195,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         share = shares.get(player_id, 0)
         paid = balances.get(player_id, 0)
         return {
-            "name": player["name"], "status": player["status"], "share": share, "paid": paid,
+            "offer": offers.get(player_id), "name": player["name"], "status": player["status"], "share": share, "paid": paid,
             "balance": share - paid, "organizer": bool(player["organizer"]),
         }
 
@@ -205,6 +211,8 @@ def game_view(connection, booking, manager=None, viewer=None):
         "capacity": court["capacity"], "total": booking["total"], "advance": booking["advance"],
         "received": sum(net_amount(entry) for entry in entries),
         "unassigned_credit": balances.get(None, 0) if managing else None,
+        "available": available, "waiting": len(offers),
+        "substitute": invite.code if managing and invite else None,
         "count": len(confirmed), "manage": managing,
         "rsvp_open": booking["status"] == "confirmed" and booking["starts"] > now(),
         "settlements": [
@@ -428,6 +436,22 @@ def game(
         return game_view(connection, booking, manager, viewer)
 
 
+@app.post("/api/games/{share_token}/substitute")
+def substitute(share_token: str, manager: Annotated[str, Header(alias="X-Game-Manager")]):
+    with transaction() as db:
+        booking = lock_booking(db, share_token)
+        if not equal_secret(manager, booking["manager_token"]):
+            fail(403, "Organizer access required.")
+        view = game_view(db, booking, manager)
+        if not view["available"]:
+            fail(409, "No unreserved spot available.")
+        code = view["substitute"] or token()
+        if not view["substitute"]:
+            db.execute(insert(invites).values(booking_id=booking["id"], code=code,
+                                              expires=min(booking["starts"], now() + 900)))
+        return {"code": code}
+
+
 @app.post("/api/games/{share_token}/rsvp")
 def rsvp(share_token: str, body: RSVP):
     with transaction() as connection:
@@ -435,15 +459,23 @@ def rsvp(share_token: str, body: RSVP):
         if booking["status"] != "confirmed" or booking["starts"] <= now():
             fail(409, "RSVPs are closed for this booking.")
         court = get_court(connection, booking["court_id"])
+        available, offers, invite = vacancies(connection, booking, court["capacity"], now())
         result = connection.execute(
             select(players).where(players.c.booking_id == booking["id"])
         ).mappings().all()
         existing = next((row for row in result if equal_secret(body.player_token, row["token"])), None)
         if body.player_token and not existing:
             fail(403, "That player session is invalid.")
-        going = sum(row["status"] == "in" and (not existing or row["id"] != existing["id"]) for row in result)
-        if body.status == "in" and going >= court["capacity"]:
-            fail(409, "This game is full.")
+        already_in = existing and existing["status"] == "in"
+        offered = existing and offers.get(existing["id"], {}).get("expires")
+        if body.substitute:
+            if not invite or not equal_secret(body.substitute, invite.code) or already_in or body.status != "in":
+                fail(409, "This substitute link cannot be claimed.")
+            connection.execute(delete(invites).where(invites.c.booking_id == booking["id"]))
+        if body.status == "waiting" and (already_in or available or offered):
+            fail(409, "Check the latest roster and confirm your place.")
+        if body.status == "in" and not (available or offered or already_in):
+            fail(409, "This game is full. Join the waitlist.")
         player_token = existing["token"] if existing else token()
         if existing:
             connection.execute(
@@ -452,6 +484,11 @@ def rsvp(share_token: str, body: RSVP):
         else:
             insert_id(connection, players, booking_id=booking["id"], name=body.name,
                       token=player_token, status=body.status, organizer=0)
+        player_id = connection.scalar(select(players.c.id).where(players.c.token == player_token))
+        update_queue(connection, player_id, body.status, offers)
+        if body.status != "in":
+            connection.execute(delete(arrivals).where(arrivals.c.player_id == player_id))
+        vacancies(connection, booking, court["capacity"], now())
         return {"player_token": player_token}
 
 
