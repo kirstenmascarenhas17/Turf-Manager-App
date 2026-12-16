@@ -588,8 +588,36 @@ def cancel_dates(key: str, manager: Annotated[str, Header(alias="X-Game-Manager"
                     cancel_booking(db, booking)
 
 
+@app.post("/api/demo/player")
+def sample_match():
+    if os.getenv("TURF_HOSTED") == "1" or gateway.enabled():
+        fail(403, "Use a shared game link or launch the local demo.")
+    ensure_calendar(datetime.now(IST).date())
+    with transaction() as db:
+        tomorrow = datetime.now(IST).date() + timedelta(days=1)
+        start = int(datetime(tomorrow.year, tomorrow.month, tomorrow.day, 18, tzinfo=IST).timestamp())
+        candidates = db.scalars(select(slots.c.id).where(
+            slots.c.court_id == 1, slots.c.starts >= start
+        ).order_by(slots.c.starts).limit(8)).all()
+        for slot_id in candidates:
+            slot = lock_slot(db, slot_id)
+            expire(db, slot_id)
+            existing = slot_booking(db, slot_id)
+            if existing:
+                if existing["status"] == "confirmed" and (existing["request_key"] or "").startswith("sample:"):
+                    return {"key": existing["share_token"]}
+                continue
+            identifier = create_booking(db, slot, "confirmed", "Demo squad", request_key="sample:" + token())
+            for name in ("Sam", "Alex", "Dev", "Mia", "Isha", "Jay", "Tara", "Raj", "Adi"):
+                insert_id(db, players, booking_id=identifier, token=token(), name=name, status="in")
+            return {"key": db.scalar(select(bookings.c.share_token).where(bookings.c.id == identifier))}
+        fail(409, "No free sample slots. Restart the temporary walkthrough.")
+
+
 @app.post("/api/reservations")
 def reserve(body: Reservation):
+    if body.request_key.startswith("sample:"):
+        fail(422, "Reserved request key.")
     if not equal_secret(body.otp, DEMO_OTP):
         fail(403, "Use the six-digit local demo verification code.")
     try:

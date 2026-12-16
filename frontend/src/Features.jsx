@@ -172,7 +172,7 @@ export function Demo() {
     <h1>Try a match</h1><p>Three ways to explore a football booking</p></div></div>
     <div className="stat-grid personas">
       <article className="card"><h3>Organizer</h3><p>Pick a slot using 9000000000 and demo code 123456.</p><a className="primary" href="/">Try as organizer</a></article>
-      <article className="card"><h3>Player</h3><p>Join a sample match and see your share change.</p><button className="primary" onClick={play}>Try as player</button></article>
+      <article className="card"><h3>Player</h3><p>Create or join a local sample booking with nine players.</p><button className="primary" onClick={play}>Try as player</button></article>
       <article className="card"><h3>Owner</h3><p>See pitch occupancy and manage bookings. Local PIN 246810.</p><a className="primary" href="/owner">Try as owner</a></article>
     </div>{error && <p className="notice error">{error}</p>}
     <article className="card roster"><h3>One slot, 12 simultaneous requests</h3>
