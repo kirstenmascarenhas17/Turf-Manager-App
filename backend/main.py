@@ -207,6 +207,10 @@ def game_view(connection, booking, manager=None, viewer=None):
         "unassigned_credit": balances.get(None, 0) if managing else None,
         "count": len(confirmed), "manage": managing,
         "rsvp_open": booking["status"] == "confirmed" and booking["starts"] > now(),
+        "settlements": [
+            {"kind": entry["kind"], "amount": net_amount(entry)}
+            for entry in entries
+        ] if managing else None,
         "roster": [public_player(player) for player in roster] if managing else None,
         "player": public_player(own) if own else None,
         "player_token": own["token"] if own and managing and own["organizer"] else None,
@@ -252,7 +256,7 @@ def slot_views(connection, venue, owner=False):
         item = {**row, **quote(row, row["starts"], settings.get(row["court_id"])), "venue": VENUES[venue][0], "status": status, "ended": row["ends"] <= current}
         if owner and booking:
             item.update(
-                booking_total=booking["total"], received=totals.get(booking["id"], 0),
+                cancellable=booking["starts"] > current, booking_total=booking["total"], received=totals.get(booking["id"], 0),
                 organizer=booking["organizer"],
                 game_key=booking["share_token"] if status == "confirmed" else None,
             )

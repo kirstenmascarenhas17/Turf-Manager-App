@@ -323,7 +323,7 @@ function GamePage({ gameKey }) {
             onClick={() => pay(game.player.balance)}>Pay {money(game.player.balance)} {game.gateway ? 'in test mode' : 'in demo'}</button>}
           <p className="input-help">Shares update as players RSVP. Any overpayment appears as a credit.</p>
         </section>
-        {game.manage && <section className="card"><h2>Share the game</h2>
+        {game.manage && isOpen && <section className="card"><h2>Share the game</h2>
           <p className="muted">Send this link to your squad so they can RSVP in their browser.</p>
           <input className="share-field" aria-label="Game link" value={publicLink} readOnly onFocus={(e) => e.target.select()}/>
           <div className="button-row"><button className="secondary" onClick={copy}>{copied ? 'Copied' : 'Copy link'}</button>
@@ -331,6 +331,12 @@ function GamePage({ gameKey }) {
           {game.unassigned_credit > 0 && <Notice>Organizer advance credit {money(game.unassigned_credit)}</Notice>}
         </section>}
       </div>
+      {game.manage && game.settlements.length > 0 && <details className="card roster">
+        <summary>Payment history ({game.settlements.length})</summary>
+        <dl className="receipt">{game.settlements.map((entry, index) =>
+          <div key={index}><dt>{entry.kind === 'advance' ? 'Booking advance' : entry.kind === 'refund' ? 'Refund' : 'Player share'}</dt>
+            <dd>{money(entry.amount)}</dd></div>)}</dl>
+      </details>}
       {game.manage && <section className="card roster"><div className="card-heading"><h2>Live roster</h2>
         <a className="secondary" href={whatsapp('Football reminder: check your RSVP and outstanding share at ' + publicLink)} target="_blank" rel="noreferrer">Share reminder ↗</a></div>
         {game.roster.length ? <div className="table-wrap"><table><thead><tr><th>Player</th><th>RSVP</th><th>Share</th><th>Paid</th><th>Balance</th></tr></thead>
@@ -440,7 +446,8 @@ function OwnerPage() {
         catch (problem) { setError(problem.message) }
       }}>Sign out</button></section>
     <div className="card-heading"><h2>Booking summary</h2><button className="secondary" aria-pressed={weekly} onClick={() => setWeekly(!weekly)}>
-      {weekly ? 'Next 7 days' : 'Selected day'}</button></div>
+      {weekly ? 'Show selected day' : 'Show next 7 days'}</button></div>
+    <p className="muted">{weekly ? 'Available dates over the next seven days from ' : 'Totals for '}{date}</p>
     <div className="stat-grid owner-stats">
       <article className="card stat"><span>Bookings</span><strong>{booked.length}</strong></article>
       <article className="card stat"><span>Received</span><strong>{money(received)}</strong></article>
@@ -486,10 +493,11 @@ function OwnerPage() {
         <tbody>{visible.map((slot) => <tr key={slot.id}><td>{localTime(slot.starts)}</td><td>{slot.pitch}</td>
           <td><Badge status={slot.status}/></td><td>{slot.organizer || '—'}</td><td>{slot.received == null ? '—' : money(slot.received)}</td>
           <td><div className="table-actions">
+            {slot.game_key && <a className="quiet" href={'/game/' + slot.game_key}>Open game</a>}
             {slot.status === 'open' && <><button className="quiet" disabled={busy} onClick={() => { setManual(slot); setOrganizer('') }}>Book</button>
               <button className="quiet" disabled={busy} onClick={() => change(slot, 'block')}>Block</button></>}
             {slot.status === 'blocked' && <button className="quiet" disabled={busy} onClick={() => change(slot, 'unblock')}>Unblock</button>}
-            {slot.status === 'confirmed' && !slot.ended && <button className="quiet" disabled={busy} onClick={() => {
+            {slot.status === 'confirmed' && slot.cancellable && <button className="quiet" disabled={busy} onClick={() => {
               if (window.confirm('Cancel this booking and apply its refund policy?')) change(slot, 'cancel')
             }}>Cancel booking</button>}
             {slot.status === 'confirmed' && slot.ended && <>
