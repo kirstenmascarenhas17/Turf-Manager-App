@@ -4,6 +4,8 @@ import './App.css'
 const money = (paise) => new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 ? 2 : 0,
 }).format(paise / 100)
+const venueKey = window.location.pathname === '/harbour' ? 'harbour' : 'five-yard'
+const venueName = venueKey === 'harbour' ? 'Harbour Football Park' : 'Five Yard Football Club'
 const tz = 'Asia/Kolkata'
 const dateFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
 const timeFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, hour: 'numeric', minute: '2-digit' })
@@ -49,7 +51,7 @@ function Frame({ children }) {
       </div>
     </header>
     <main className="shell">{children}</main>
-    <footer className="shell footer"><strong>Turf Manager</strong><span>Five Yard Football Club · Mumbai</span></footer>
+    <footer className="shell footer"><strong>Turf Manager</strong><span>Football pitches · Mumbai</span></footer>
   </>
 }
 
@@ -112,6 +114,7 @@ function BookingForm({ slot, onClose }) {
     <div className="card-heading"><div><p className="kicker">Your selection</p><h2>{slot.pitch} · {localTime(slot.starts)}</h2></div>
       <button className="quiet" onClick={onClose}>Clear</button></div>
     <p className="muted">{localDate(slot.starts)} · {money(slot.price)} total · {money(slot.price / 4)} advance</p>
+    <p className="input-help">Cancel through the owner at least {slot.free_hours} hours before kick-off for a full demo refund. Later cancellations retain the advance.</p>
     <form onSubmit={reserve}>
       <label>Organizer name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required autoComplete="name"/></label>
       <div className="form-row">
@@ -136,7 +139,7 @@ function BookPage() {
   const [loading, setLoading] = useState(true)
   useEffect(() => {
     const controller = new AbortController()
-    api('/slots', { signal: controller.signal }).then((rows) => {
+    api('/slots?venue=' + venueKey, { signal: controller.signal }).then((rows) => {
       setSlots(rows)
       setLoading(false)
     }).catch((problem) => {
@@ -152,7 +155,7 @@ function BookPage() {
 
   return <>
     <section className="hero">
-      <div className="hero-copy"><p className="kicker"><i/> Mumbai · Football</p><h1>Five Yard<br/>Football Club<span>.</span></h1>
+      <div className="hero-copy"><p className="kicker"><i/> Mumbai · Football</p><h1>{venueKey === 'harbour' ? 'Harbour' : 'Five Yard'}<br/>{venueKey === 'harbour' ? 'Football Park' : 'Football Club'}<span>.</span></h1>
         <p>Book a pitch, send one link to your team, and split the cost.</p>
         <a href="#availability" className="primary">Find a slot <span aria-hidden="true">↓</span></a>
       </div>
@@ -160,7 +163,8 @@ function BookPage() {
     </section>
 
     <section className="availability" id="availability">
-      <div className="section-heading"><div><p className="kicker">Pitch availability</p><h2>Pick a kick-off time</h2></div><span className="muted date-label">India Standard Time</span></div>
+      <div className="section-heading"><div><p className="kicker">Pitch availability</p><h2>Pick a kick-off time</h2></div><a className="secondary" href={venueKey === 'harbour' ? '/' : '/harbour'}>
+        {venueKey === 'harbour' ? 'Five Yard' : 'Harbour'} ↗</a></div>
       <Notice error>{error}</Notice>
       {loading && <Notice>Loading pitch availability…</Notice>}
       <DayPicker rows={slots} date={date} onChange={(value) => { setDate(value); setSelection(null) }}/>
@@ -169,7 +173,8 @@ function BookPage() {
           const times = selectedDay.filter((slot) => slot.pitch === pitch)
           return <article className="card pitch-card" key={pitch}>
             <div className="card-heading"><div><h3>{pitch}</h3><p className="muted">{times[0].capacity / 2}-a-side · {times[0].capacity} players</p></div>
-              <div className="rate"><strong>{money(times[0].price)}</strong><span>/ hr</span></div></div>
+              <div className="rate"><strong>{money(times[0].base_price)}</strong><span>/ hr</span>
+                {times[0].evening_price && <p className="muted">From 6 PM · {money(times[0].evening_price)}</p>}</div></div>
             <div className="times">{times.map((slot) => <button type="button" key={slot.id}
               className={'time ' + (selection?.id === slot.id ? 'selected' : '')} disabled={slot.status !== 'open'}
               title={labels[slot.status]} aria-pressed={selection?.id === slot.id}
@@ -263,13 +268,13 @@ function GamePage({ gameKey }) {
 
   const isOpen = game.rsvp_open
   const publicLink = gameURL(gameKey)
-  const shareMessage = ['Football at Five Yard Football Club', game.pitch + ' · ' + localDate(game.starts) + ' · ' + localTime(game.starts), 'RSVP and check your share: ' + publicLink].join('\n')
+  const shareMessage = ['Football at ' + game.venue, game.pitch + ' · ' + localDate(game.starts) + ' · ' + localTime(game.starts), 'RSVP and check your share: ' + publicLink].join('\n')
   const minutes = Math.floor(remaining / 60)
   const seconds = String(remaining % 60).padStart(2, '0')
 
   return <div className="workspace">
     <section className="dash-head">
-      <div><p className="kicker">Five Yard Football Club</p><h1>{game.status === 'held' ? 'Complete your booking' : game.pitch + ' football'}</h1>
+      <div><p className="kicker">{game.venue}</p><h1>{game.status === 'held' ? 'Complete your booking' : game.pitch + ' football'}</h1>
         <p>{localDate(game.starts)} · {localTime(game.starts)}–{localTime(game.ends)}</p></div>
       <Badge status={game.status}/>
     </section>
@@ -325,11 +330,13 @@ function OwnerPage() {
   const [rows, setRows] = useState(null)
   const [date, setDate] = useState(today)
   const [weekly, setWeekly] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [history, setHistory] = useState(null)
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
   const [manual, setManual] = useState(null)
   const [editPrice, setEditPrice] = useState(false)
-  const [prices, setPrices] = useState({})
   const [organizer, setOrganizer] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -366,10 +373,13 @@ function OwnerPage() {
     setError('')
     try {
       await api('/owner/pitches/' + pitch.court_id + '/price', {
-        body: { hourly_rupees: Number(prices[pitch.court_id] ?? pitch.price / 100) },
+        body: {
+          hourly_rupees: Number(event.target.elements.base.value),
+          evening_rupees: Number(event.target.elements.evening.value) || null,
+          free_hours: Number(event.target.elements.windowHours.value),
+        },
       })
       await load()
-      setPrices((current) => ({ ...current, [pitch.court_id]: undefined }))
     } catch (problem) { setError(problem.message) }
     finally { setBusy(false) }
   }
@@ -378,16 +388,20 @@ function OwnerPage() {
     event.preventDefault()
     setError('')
     try {
-      await api('/owner/login', { body: { pin } })
+      await api('/owner/login', { body: { pin, email, password } })
       setPin('')
+      setPassword('')
       await load()
     } catch (problem) { setError(problem.message) }
   }
 
   if (!rows) return <section className="card narrow owner-login">
-    <p className="kicker">Five Yard Football Club</p><h1>Owner desk</h1>
-    <form onSubmit={login}><label>Owner PIN<input value={pin} type="password" inputMode="numeric" onChange={(e) => setPin(e.target.value)} required/></label>
-      <p className="input-help">Default local demo PIN <strong>246810</strong></p><Notice error>{error}</Notice>
+    <p className="kicker">{venueName}</p><h1>Owner desk</h1>
+    <form onSubmit={login}>
+      <label>Owner email<input type="email" value={email} autoComplete="username" onChange={(e) => setEmail(e.target.value)}/></label>
+      {email ? <label>Password<input type="password" value={password} autoComplete="current-password" required onChange={(e) => setPassword(e.target.value)}/></label> :
+        <label>Local demo PIN<input value={pin} type="password" inputMode="numeric" onChange={(e) => setPin(e.target.value)} required/></label>}
+      <p className="input-help">Use your owner email or leave it empty for the local demo PIN 246810.</p><Notice error>{error}</Notice>
       <button className="primary">Open owner desk <span aria-hidden="true">→</span></button></form>
   </section>
 
@@ -401,9 +415,9 @@ function OwnerPage() {
   const received = booked.reduce((sum, row) => sum + row.received, 0)
   const due = booked.reduce((sum, row) => sum + Math.max(0, row.booking_total - row.received), 0)
   return <div className="workspace">
-    <section className="dash-head"><div><p className="kicker">Five Yard Football Club</p><h1>Owner desk</h1>
+    <section className="dash-head"><div><p className="kicker">{rows[0]?.venue}</p><h1>Owner desk</h1>
       <p>Manage your pitches and track bookings.</p></div><button className="secondary" onClick={async () => {
-        try { await api('/owner/logout', { method: 'POST' }); setRows(null) }
+        try { await api('/owner/logout', { method: 'POST' }); setRows(null); setHistory(null) }
         catch (problem) { setError(problem.message) }
       }}>Sign out</button></section>
     <div className="card-heading"><h2>Booking summary</h2><button className="secondary" aria-pressed={weekly} onClick={() => setWeekly(!weekly)}>
@@ -420,11 +434,28 @@ function OwnerPage() {
     {editPrice && <section className="card roster"><h2>Pitch rates</h2>
       <p className="muted">New bookings use the updated rate. Existing booking totals stay fixed.</p>
       <div className="pitch-grid">{pitchOptions.map((pitch) => <form key={pitch.court_id} onSubmit={(event) => savePrice(event, pitch)}>
-        <label>{pitch.pitch} per hour (₹)<input type="number" required min="100" max="50000"
-          value={prices[pitch.court_id] ?? pitch.price / 100}
-          onChange={(event) => setPrices({ ...prices, [pitch.court_id]: event.target.value })}/></label>
+        <label>{pitch.pitch} per hour (₹)<input name="base" type="number" required min="100" max="50000" defaultValue={pitch.base_price / 100}/></label>
+        <label>From 6 PM (₹)<input name="evening" type="number" min="100" max="50000" placeholder="Use daytime rate" defaultValue={pitch.evening_price ? pitch.evening_price / 100 : ''}/></label>
+        <label>Free cancellation cutoff (hours)<input name="windowHours" type="number" min="0" max="168" required defaultValue={pitch.free_hours}/></label>
         <button className="primary" disabled={busy}>Save rate</button>
       </form>)}</div>
+    </section>}
+    <div className="button-row">
+      <button className="secondary" onClick={async () => {
+        try {
+          const [jobs, events] = await Promise.all([api('/owner/reminders'), api('/owner/events')])
+          setHistory({ jobs, events })
+        } catch (problem) { setError(problem.message) }
+      }}>View reminders and payments</button>
+      <button className="secondary" onClick={() => load()}>Refresh calendar</button>
+    </div>
+    {history && <section className="card roster">
+      <h3>Reminder previews</h3>
+      {!history.jobs.length && <p>No upcoming previews.</p>}
+      {history.jobs.map((job) => <p key={job.id}>{job.organizer} · {localDate(job.due)} · {localTime(job.due)} · {job.status} · {job.message || job.hours + 'h reminder'}</p>)}
+      <h3>Razorpay test events</h3>
+      {!history.events.length && <p>No test gateway events.</p>}
+      {history.events.map((item, index) => <p key={index}>{item.organizer} · {money(item.amount)} · {item.status}</p>)}
     </section>}
     <section className="card roster"><h2>Pitch calendar</h2><DayPicker rows={rows} date={date} onChange={(value) => { setDate(value); setManual(null) }}/>
       <Notice error>{error}</Notice>
@@ -439,6 +470,9 @@ function OwnerPage() {
             {slot.status === 'open' && <><button className="quiet" disabled={busy} onClick={() => { setManual(slot); setOrganizer('') }}>Book</button>
               <button className="quiet" disabled={busy} onClick={() => change(slot, 'block')}>Block</button></>}
             {slot.status === 'blocked' && <button className="quiet" disabled={busy} onClick={() => change(slot, 'unblock')}>Unblock</button>}
+            {slot.status === 'confirmed' && !slot.ended && <button className="quiet" disabled={busy} onClick={() => {
+              if (window.confirm('Cancel this booking and apply its refund policy?')) change(slot, 'cancel')
+            }}>Cancel booking</button>}
             {slot.status === 'confirmed' && slot.ended && <>
               <button className="quiet" disabled={busy} onClick={() => change(slot, 'complete')}>Complete</button>
               <button className="quiet" disabled={busy} onClick={() => change(slot, 'no_show')}>No-show</button></>}
