@@ -16,7 +16,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from roster import vacancies, update_queue
-from store import arrivals, invites
+from store import arrivals, invites, series
 from worker import schedule
 from store import gateway_events, orders, reminders
 from owners import VENUES, login, pitch_ids, require_owner, revoke
@@ -211,6 +211,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         "capacity": court["capacity"], "total": booking["total"], "advance": booking["advance"],
         "received": sum(net_amount(entry) for entry in entries),
         "unassigned_credit": balances.get(None, 0) if managing else None,
+        "series": bool(managing and connection.scalar(select(series.c.root).where(series.c.booking_id == booking["id"]))),
         "available": available, "waiting": len(offers),
         "substitute": invite.code if managing and invite else None,
         "count": len(confirmed), "manage": managing,
@@ -379,16 +380,108 @@ def change_slot(slot_id: int, body: SlotChange, turf_owner: Annotated[str | None
         if body.action in ("complete", "no_show") and slot["ends"] > now():
             fail(409, "This session has not ended yet.")
         if body.action == "cancel":
-            if existing["starts"] <= now():
-                fail(409, "Kick-off has passed.")
-            if connection.scalar(select(orders.c.id).where(orders.c.booking_id == existing["id"])):
-                fail(409, "Review this test gateway order and refunds in Razorpay before cancellation.")
-            free = existing["starts"] - now() >= 3600 * cancellation_window(connection, existing)
-            for entry in received(connection, existing["id"]):
-                if entry["kind"] == "share" or (free and entry["kind"] == "advance"):
-                    insert_id(connection, ledger, booking_id=existing["id"], player_id=entry["player_id"],
-                              kind="refund", amount=entry["amount"], event_key="refund-" + str(entry["id"]))
+            cancel_booking(connection, existing)
+            return
         connection.execute(update(bookings).where(bookings.c.id == existing["id"]).values(status=new_status))
+
+
+def cancel_booking(connection, existing):
+    if existing["starts"] <= now():
+        fail(409, "Kick-off has passed.")
+    if connection.scalar(select(orders.c.id).where(orders.c.booking_id == existing["id"])):
+        fail(409, "Review this test gateway order and refunds in Razorpay before cancellation.")
+    free = existing["starts"] - now() >= 3600 * cancellation_window(connection, existing)
+    for entry in received(connection, existing["id"]):
+        if entry["kind"] == "share" or (free and entry["kind"] == "advance"):
+            insert_id(connection, ledger, booking_id=existing["id"], player_id=entry["player_id"],
+                      kind="refund", amount=entry["amount"], event_key="refund-" + str(entry["id"]))
+    connection.execute(update(bookings).where(bookings.c.id == existing["id"]).values(status="cancelled"))
+
+
+class Repeat(BaseModel):
+    weeks: int = Field(ge=1, le=4)
+    prices: list[int] | None = None
+    duplicate: bool = False
+
+
+def managed(db, key, secret):
+    booking = get_booking(db, key)
+    if not equal_secret(secret, booking["manager_token"]):
+        fail(403, "Organizer access required.")
+    return booking
+
+
+@app.post("/api/games/{key}/repeat")
+def repeat(key: str, body: Repeat, manager: Annotated[str, Header(alias="X-Game-Manager")]):
+    with transaction() as db:
+        original = lock_booking(db, key)
+        managed(db, key, manager)
+        if original["status"] != "confirmed" or original["starts"] <= now():
+            fail(409, "Choose an upcoming confirmed match.")
+        if gateway.enabled():
+            fail(409, "Weekly checkout is available in simulated payment mode.")
+        court = get_court(db, original["court_id"])
+        rule = db.execute(select(rules).where(rules.c.court_id == court["id"])).first()
+        preview = []
+        selected = []
+        for week in range(1, body.weeks + 1):
+            start = original["starts"] + week * 604800
+            slot = db.execute(select(slots).where(
+                slots.c.court_id == court["id"], slots.c.starts == start
+            ).with_for_update()).mappings().first()
+            if slot:
+                expire(db, slot["id"])
+            free = bool(slot and not slot_booking(db, slot["id"]))
+            preview.append({"starts": start, "open": free, "price": quote(court, start, rule)["price"]})
+            if free:
+                selected.append(slot)
+        if body.prices is None:
+            return preview
+        if len(selected) != body.weeks or body.prices != [row["price"] for row in preview]:
+            fail(409, "Dates or rates changed. Preview again.")
+        root = db.scalar(select(series.c.root).where(series.c.booking_id == original["id"]))
+        if not root and not body.duplicate:
+            root = original["id"]
+            db.execute(insert(series).values(booking_id=root, root=root))
+        playing = db.scalar(select(players.c.id).where(
+            players.c.booking_id == original["id"], players.c.organizer == 1, players.c.status == "in"
+        ))
+        games = []
+        for slot, price in zip(selected, body.prices):
+            identifier = create_booking(db, slot, "held", original["organizer"])
+            row = db.execute(select(bookings).where(bookings.c.id == identifier)).mappings().one()
+            if row["total"] != price:
+                fail(409, "Rates changed. Preview again.")
+            player_id = None
+            if playing:
+                player_id = insert_id(db, players, booking_id=identifier, name=original["organizer"],
+                                      token=token(), status="in", organizer=1)
+            insert_id(db, ledger, booking_id=identifier, player_id=player_id, amount=row["advance"],
+                      event_key=token(), kind="advance")
+            confirm(db, row)
+            if not body.duplicate:
+                db.execute(insert(series).values(booking_id=identifier, root=root))
+            games.append({"key": row["share_token"], "manager": row["manager_token"]})
+        return games
+
+
+@app.post("/api/games/{key}/cancel", status_code=204)
+def cancel_dates(key: str, manager: Annotated[str, Header(alias="X-Game-Manager")], following: bool = False):
+    with transaction() as db:
+        original = lock_booking(db, key)
+        managed(db, key, manager)
+        if original["status"] != "confirmed":
+            fail(409, "This booking is no longer confirmed.")
+        root = db.scalar(select(series.c.root).where(series.c.booking_id == original["id"]))
+        cancel_booking(db, original)
+        if following and root:
+            later = db.scalars(select(bookings.c.share_token).join(
+                series, bookings.c.id == series.c.booking_id
+            ).where(series.c.root == root, bookings.c.starts > original["starts"]).order_by(bookings.c.starts)).all()
+            for share in later:
+                booking = lock_booking(db, share)
+                if booking["status"] == "confirmed":
+                    cancel_booking(db, booking)
 
 
 @app.post("/api/reservations")
