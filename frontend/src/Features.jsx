@@ -162,6 +162,10 @@ export function Operations() {
 }
 
 export function Demo() {
+  const [clips, setClips] = useState([])
+  useEffect(() => {
+    api('/demo/clips').then(setClips).catch(() => setClips([]))
+  }, [])
   const [error, setError] = useState('')
   async function play() {
     try {
@@ -178,6 +182,10 @@ export function Demo() {
     </div>{error && <p className="notice error">{error}</p>}
     <article className="card roster"><h3>One slot, 12 simultaneous requests</h3>
       <p>SQLite integration test · 1 successful hold · 11 conflicts · 0 duplicate bookings</p>
+      {clips.map((clip) => <figure key={clip}>
+        <figcaption>{clip === 'player' ? 'Mobile player' : 'Organizer and owner'}</figcaption>
+        <video controls preload="metadata" width="100%" src={'/api/demo/clips/' + clip}/>
+      </figure>)}
       <a className="secondary" href="https://github.com/kirstenmascarenhas17/Turf-Manager-App/actions/workflows/checks.yml">Walkthrough recordings in successful CI runs ↗</a>
     </article>
   </section>

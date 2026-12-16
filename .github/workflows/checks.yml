@@ -3,6 +3,7 @@ on: [push, pull_request]
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -46,7 +47,7 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Record desktop and mobile journeys
         run: |
-          python -m uvicorn main:app --app-dir backend --port 8790 --no-access-log &
+          DATABASE_URL=sqlite:///backend/recording.sqlite3 python -m uvicorn main:app --app-dir backend --port 8790 --no-access-log &
           server=$!
           trap 'kill "$server"' EXIT
           curl --fail --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8790/api/health

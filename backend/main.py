@@ -811,6 +811,21 @@ def payment_history(turf_owner: Annotated[str | None, Cookie()] = None):
         return [dict(row) for row in db.execute(query.order_by(bookings.c.starts.desc()).limit(100)).mappings()]
 
 
+recordings = Path(__file__).resolve().parent.parent / "walkthrough"
+
+
+@app.get("/api/demo/clips")
+def clips():
+    return [name for name in ("organizer-owner", "player") if (recordings / f"{name}.webm").is_file()]
+
+
+@app.get("/api/demo/clips/{name}")
+def recording(name: str):
+    if name not in clips():
+        fail(404, "Recording unavailable.")
+    return FileResponse(recordings / f"{name}.webm", media_type="video/webm")
+
+
 web = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 if web.is_dir():
     app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
