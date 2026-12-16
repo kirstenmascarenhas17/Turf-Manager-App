@@ -1,0 +1,113 @@
+import os
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import (
+    CheckConstraint, Column, ForeignKey, Integer, MetaData, String, Table,
+    UniqueConstraint, create_engine, event, insert, select,
+)
+
+IST = ZoneInfo("Asia/Kolkata")
+DATABASE_URL = os.getenv(
+    "DATABASE_URL", f"sqlite:///{Path(__file__).with_name('turf.sqlite3').as_posix()}"
+)
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+metadata = MetaData()
+
+courts = Table(
+    "courts", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("name", String(80), nullable=False),
+    Column("capacity", Integer, nullable=False),
+    Column("price", Integer, nullable=False),
+)
+slots = Table(
+    "slots", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("court_id", ForeignKey("courts.id"), nullable=False),
+    Column("starts", Integer, nullable=False),
+    Column("ends", Integer, nullable=False),
+    UniqueConstraint("court_id", "starts"),
+    CheckConstraint("ends > starts"),
+)
+bookings = Table(
+    "bookings", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("slot_id", ForeignKey("slots.id"), nullable=False, index=True),
+    Column("court_id", ForeignKey("courts.id"), nullable=False),
+    Column("starts", Integer, nullable=False),
+    Column("ends", Integer, nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("expires", Integer),
+    Column("organizer", String(60), nullable=False),
+    Column("total", Integer, nullable=False),
+    Column("advance", Integer, nullable=False),
+    Column("share_token", String(80), nullable=False, unique=True),
+    Column("manager_token", String(80), nullable=False, unique=True),
+    Column("request_key", String(80), unique=True),
+)
+players = Table(
+    "players", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("booking_id", ForeignKey("bookings.id"), nullable=False, index=True),
+    Column("name", String(60), nullable=False),
+    Column("token", String(80), nullable=False, unique=True),
+    Column("status", String(8), nullable=False),
+    Column("organizer", Integer, nullable=False, default=0),
+)
+ledger = Table(
+    "ledger", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("booking_id", ForeignKey("bookings.id"), nullable=False, index=True),
+    Column("player_id", ForeignKey("players.id")),
+    Column("kind", String(12), nullable=False),
+    Column("amount", Integer, nullable=False),
+    Column("event_key", String(80), nullable=False, unique=True),
+    CheckConstraint("amount > 0"),
+)
+
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine, "connect")
+    def configure_sqlite(connection, _):
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
+
+
+@contextmanager
+def transaction():
+    with engine.connect() as connection:
+        if engine.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        else:
+            connection.begin()
+        try:
+            yield connection
+        except BaseException:
+            connection.rollback()
+            raise
+        else:
+            connection.commit()
+
+
+def seed(connection):
+    if connection.scalar(select(courts.c.id).limit(1)) is not None:
+        return
+    connection.execute(insert(courts), [
+        {"id": 1, "name": "Pitch A", "capacity": 10, "price": 120000},
+        {"id": 2, "name": "Pitch B", "capacity": 12, "price": 150000},
+    ])
+    today = datetime.now(IST).date()
+    available = []
+    for offset in range(8):
+        day = today + timedelta(days=offset)
+        for court_id in (1, 2):
+            for hour in (7, 8, 16, 17, 18, 19, 20, 21):
+                start = datetime(day.year, day.month, day.day, hour, tzinfo=IST)
+                available.append({
+                    "court_id": court_id,
+                    "starts": int(start.timestamp()),
+                    "ends": int((start + timedelta(hours=1)).timestamp()),
+                })
+    connection.execute(insert(slots), available)

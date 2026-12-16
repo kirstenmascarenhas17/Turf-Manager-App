@@ -1,14 +1,11 @@
-# ---- Backend (Python/FastAPI) ----
-backend/venv/
-venv/
 __pycache__/
 *.pyc
-backend/.env
-
-# ---- Frontend (React/Vite) ----
-frontend/node_modules/
-frontend/dist/
+.venv/
+venv/
 .env
-
-# ---- OS Files ----
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+node_modules/
+dist/
 .DS_Store
