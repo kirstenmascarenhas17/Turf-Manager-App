@@ -1,0 +1,182 @@
+import asyncio
+import json
+import os
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from sqlalchemy import update
+
+test_directory = None
+if not os.getenv("DATABASE_URL"):
+    test_directory = TemporaryDirectory()
+    os.environ["DATABASE_URL"] = "sqlite:///" + (test_directory.name.replace(chr(92), "/")) + "/turf.sqlite3"
+
+from main import app
+from store import bookings, engine, transaction
+
+
+def key():
+    return uuid4().hex
+
+
+class BookingFlow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        async def start():
+            async with app.router.lifespan_context(app):
+                pass
+        asyncio.run(start())
+
+    def call(self, path, body=None, headers=None, expected=200, web=False):
+        async def exchange():
+            result = {}
+            response_headers = Message()
+            response_body = bytearray()
+            request_headers = {"content-type": "application/json", **(headers or {})}
+
+            async def receive():
+                return {"type": "http.request", "body": json.dumps(body).encode() if body else b""}
+
+            async def send(message):
+                if message["type"] == "http.response.start":
+                    result["status"] = message["status"]
+                    for name, value in message["headers"]:
+                        response_headers[name.decode()] = value.decode()
+                elif message["type"] == "http.response.body":
+                    response_body.extend(message.get("body", b""))
+
+            await app({
+                "type": "http", "method": "POST" if body is not None else "GET",
+                "path": path if web else "/api" + path, "headers": [
+                    (name.lower().encode(), value.encode()) for name, value in request_headers.items()
+                ],
+                "scheme": "http", "query_string": b"", "server": ("localhost", 8000),
+            }, receive, send)
+            return result["status"], response_body, response_headers
+
+        status, payload, response_headers = asyncio.run(exchange())
+        self.assertIn(status, (expected,) if isinstance(expected, int) else expected, payload)
+        return status, payload.decode() if web else (json.loads(payload) if payload else None), response_headers
+
+    def available_slot(self):
+        _, slots, _ = self.call("/slots")
+        return next(slot for slot in slots if slot["status"] == "open")
+
+    def booking_payload(self, slot, name="Organizer", playing=True):
+        return {"slot_id": slot["id"], "name": name, "phone": "9000000000", "otp": "123456",
+                "request_key": key(), "playing": playing}
+
+    def create_game(self, playing=True):
+        slot = self.available_slot()
+        booking = self.call("/reservations", self.booking_payload(slot, playing=playing))[1]
+        path = "/games/" + booking["key"]
+        manager = {"X-Game-Manager": booking["manager"]}
+        advance = {"event_key": key(), "expected_amount": slot["price"] // 4}
+        self.call(path + "/payments", advance, manager, expected=204)
+        self.call(path + "/payments", advance, manager, expected=204)
+        return slot, path, manager
+
+    @unittest.skipUnless(
+        (Path(__file__).resolve().parent.parent / "frontend" / "dist" / "index.html").is_file(),
+        "Build the frontend to verify the production web routes",
+    )
+    def test_built_web_routes(self):
+        for page in ("/", "/owner", "/game/example"):
+            _, html, headers = self.call(page, web=True)
+            self.assertIn("text/html", headers["content-type"])
+            self.assertIn('id="root"', html)
+        _, manifest, _ = self.call("/manifest.webmanifest", web=True)
+        self.assertEqual(json.loads(manifest)["name"], "Turf Manager")
+
+    def test_concurrent_holds_and_idempotent_retry(self):
+        slot = self.available_slot()
+        payloads = [self.booking_payload(slot, "Organizer " + str(index)) for index in range(12)]
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            results = list(pool.map(
+                lambda body: self.call("/reservations", body, expected=(200, 409)), payloads,
+            ))
+        winners = [(body, result) for body, (status, result, _) in zip(payloads, results) if status == 200]
+        self.assertEqual(len(winners), 1)
+        body, original = winners[0]
+        self.assertEqual(self.call("/reservations", body)[1], original)
+        self.call("/games/" + original["key"], expected=404)
+
+    def test_roster_capacity_payments_and_credit(self):
+        slot, path, manager = self.create_game()
+        public = self.call(path)[1]
+        self.assertIsNone(public["roster"])
+        self.assertEqual(public["received"], slot["price"] // 4)
+        self.assertEqual(public["count"], 1)
+        guest = self.call(path + "/rsvp", {"name": "Guest", "status": "in"})[1]["player_token"]
+        viewer = {"X-Game-Player": guest}
+        player = self.call(path, headers=viewer)[1]["player"]
+        self.assertEqual(player["balance"], slot["price"] // 2)
+        payment = {"event_key": key(), "player_token": guest, "expected_amount": player["balance"]}
+        self.call(path + "/payments", payment, expected=204)
+        self.call(path + "/payments", payment, expected=204)
+        self.call(path + "/rsvp", {"name": "Third", "status": "in"})
+        guest_view = self.call(path, headers=viewer)[1]["player"]
+        self.assertLess(guest_view["balance"], 0)
+        self.assertEqual(guest_view["paid"], payment["expected_amount"])
+        for index in range(slot["capacity"] - 3):
+            self.call(path + "/rsvp", {"name": "Player " + str(index), "status": "in"})
+        self.call(path + "/rsvp", {"name": "Overflow", "status": "in"}, expected=409)
+        roster = self.call(path, headers=manager)[1]["roster"]
+        self.assertEqual(sum(player["share"] for player in roster), slot["price"])
+        self.call(path + "/rsvp", {"name": "Guest", "status": "out", "player_token": guest})
+        self.call(path + "/rsvp", {"name": "Substitute", "status": "in"})
+        self.assertEqual(self.call(path, headers=viewer)[1]["player"]["balance"], -payment["expected_amount"])
+
+    def test_owner_and_manual_booking(self):
+        self.call("/owner/slots", expected=401)
+        self.call("/owner/login", {"pin": "incorrect"}, expected=401)
+        headers = self.call(
+            "/owner/login", {"pin": os.getenv("TURF_OWNER_PIN", "246810")}, expected=204,
+        )[2]
+        owner = {"Cookie": headers["Set-Cookie"].split(";")[0]}
+        slot = self.available_slot()
+        route = "/owner/slots/" + str(slot["id"])
+        self.call(route, {"action": "block"}, owner, expected=204)
+        self.call("/reservations", self.booking_payload(slot), expected=409)
+        self.call(route, {"action": "unblock"}, owner, expected=204)
+        self.call(route, {"action": "manual", "organizer": "Phone booking"}, owner, expected=204)
+        slots = self.call("/owner/slots", headers=owner)[1]
+        result = next(row for row in slots if row["id"] == slot["id"])
+        self.assertEqual((result["status"], result["organizer"], result["received"]), ("confirmed", "Phone booking", 0))
+        price_route = "/owner/pitches/" + str(slot["court_id"]) + "/price"
+        rupees = slot["price"] // 100 + 100
+        self.call(price_route, {"hourly_rupees": rupees}, expected=401)
+        self.call(price_route, {"hourly_rupees": rupees}, owner, expected=204)
+        refreshed = next(row for row in self.call("/owner/slots", headers=owner)[1] if row["id"] == slot["id"])
+        self.assertEqual(refreshed["price"], rupees * 100)
+        self.assertEqual(refreshed["booking_total"], slot["price"])
+
+    def test_hold_expiry_frees_slot(self):
+        slot = self.available_slot()
+        result = self.call("/reservations", self.booking_payload(slot))[1]
+        with transaction() as connection:
+            connection.execute(update(bookings).where(bookings.c.share_token == result["key"]).values(expires=1))
+        new_booking = self.call("/reservations", self.booking_payload(slot))[1]
+        self.assertNotEqual(new_booking["key"], result["key"])
+        manager = {"X-Game-Manager": result["manager"]}
+        self.assertEqual(self.call("/games/" + result["key"], headers=manager)[1]["status"], "expired")
+        self.call(
+            "/games/" + result["key"] + "/payments",
+            {"event_key": key(), "expected_amount": slot["price"] // 4}, manager, expected=409,
+        )
+
+
+if __name__ == "__main__":
+    if test_directory is None and os.getenv("TURF_TEST_DATABASE") != "1":
+        sys.exit("Set TURF_TEST_DATABASE=1 only when DATABASE_URL points to a disposable test database.")
+    try:
+        unittest.main()
+    finally:
+        engine.dispose()
+        if test_directory is not None:
+            test_directory.cleanup()

@@ -1,0 +1,40 @@
+name: Verify demo
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: turf_test
+          POSTGRES_USER: turf
+          POSTGRES_PASSWORD: turf_local
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U turf -d turf_test"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql+psycopg://turf:turf_local@127.0.0.1:5432/turf_test
+      TURF_TEST_DATABASE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run lint && npm run build
+        working-directory: frontend
+      - run: python -m pip install -r backend/requirements-postgres.txt
+      - run: python -m alembic -c backend/alembic.ini upgrade head
+      - name: Test concurrent booking and payments against PostgreSQL
+        run: python backend/test_flow.py -v
