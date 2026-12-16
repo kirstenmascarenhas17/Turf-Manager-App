@@ -1,6 +1,8 @@
 from alembic import op
 
-from store import metadata
+from store import bookings, courts, ledger, metadata, players, slots
+
+original = [courts, slots, bookings, players, ledger]
 
 revision = "0001_booking"
 down_revision = None
@@ -10,7 +12,7 @@ depends_on = None
 
 def upgrade():
     connection = op.get_bind()
-    metadata.create_all(connection)
+    metadata.create_all(connection, tables=original)
     if connection.dialect.name == "postgresql":
         op.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
         op.execute("""
@@ -33,6 +35,6 @@ def upgrade():
 
 def downgrade():
     connection = op.get_bind()
-    metadata.drop_all(connection)
+    metadata.drop_all(connection, tables=original)
     if connection.dialect.name == "postgresql":
         op.execute("DROP FUNCTION prevent_ledger_mutation()")

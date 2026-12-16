@@ -36,5 +36,7 @@ jobs:
         working-directory: frontend
       - run: python -m pip install -r backend/requirements-postgres.txt
       - run: python -m alembic -c backend/alembic.ini upgrade head
+      - run: python -m alembic -c backend/alembic.ini downgrade 0001_booking
+      - run: python -m alembic -c backend/alembic.ini upgrade head
       - name: Test concurrent booking and payments against PostgreSQL
         run: python backend/test_flow.py -v

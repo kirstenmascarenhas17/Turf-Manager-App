@@ -130,12 +130,13 @@ def seed(connection):
     connection.execute(upsert(courts).on_conflict_do_nothing(index_elements=['id']), [
         {"id": 1, "name": "Pitch A", "capacity": 10, "price": 120000},
         {"id": 2, "name": "Pitch B", "capacity": 12, "price": 150000},
+        {"id": 3, "name": "Harbour Pitch", "capacity": 12, "price": 180000},
     ])
     today = datetime.now(IST).date()
     available = []
     for offset in range(8):
         day = today + timedelta(days=offset)
-        for court_id in (1, 2):
+        for court_id in (1, 2, 3):
             for hour in (7, 8, 16, 17, 18, 19, 20, 21):
                 start = datetime(day.year, day.month, day.day, hour, tzinfo=IST)
                 available.append({
@@ -146,3 +147,55 @@ def seed(connection):
     connection.execute(
         upsert(slots).on_conflict_do_nothing(index_elements=['court_id', 'starts']), available,
     )
+
+accounts = Table(
+    "accounts", metadata,
+    Column("email", String(160), primary_key=True),
+    Column("password_hash", String(160), nullable=False),
+    Column("venue", String(64), nullable=False, unique=True),
+)
+sessions = Table(
+    "owner_sessions", metadata,
+    Column("digest", String(64), primary_key=True),
+    Column("venue", String(64), nullable=False),
+    Column("expires", BigInteger, nullable=False),
+)
+rules = Table(
+    "pitch_rules", metadata,
+    Column("court_id", ForeignKey("courts.id"), primary_key=True),
+    Column("evening_price", Integer),
+    Column("free_hours", Integer, nullable=False),
+)
+policies = Table(
+    "booking_policies", metadata,
+    Column("booking_id", ForeignKey("bookings.id"), primary_key=True),
+    Column("free_hours", Integer, nullable=False),
+)
+reminders = Table(
+    "reminders", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("booking_id", ForeignKey("bookings.id"), nullable=False),
+    Column("hours", Integer, nullable=False),
+    Column("due", BigInteger, nullable=False, index=True),
+    Column("attempts", Integer, nullable=False, default=0),
+    Column("status", String(16), nullable=False, default="pending"),
+    Column("message", String(240)),
+    UniqueConstraint("booking_id", "hours"),
+)
+orders = Table(
+    "gateway_orders", metadata,
+    Column("id", String(80), primary_key=True),
+    Column("request_key", String(80), unique=True, nullable=False),
+    Column("booking_id", ForeignKey("bookings.id"), nullable=False),
+    Column("player_id", ForeignKey("players.id")),
+    Column("kind", String(12), nullable=False),
+    Column("amount", Integer, nullable=False),
+)
+gateway_events = Table(
+    "gateway_events", metadata,
+    Column("key", String(100), primary_key=True),
+    Column("order_id", ForeignKey("gateway_orders.id"), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("amount", Integer, nullable=False),
+    Column("payment_id", String(80), nullable=False),
+)
