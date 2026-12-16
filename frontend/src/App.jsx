@@ -393,6 +393,8 @@ function OwnerPage() {
     setError('')
     try {
       await api('/owner/login', { body: { pin, email, password } })
+      const checkin = new URLSearchParams(location.search).get('checkin')
+      if (checkin && /^[a-zA-Z0-9_-]+$/.test(checkin)) location.assign('/checkin/' + checkin)
       setPin('')
       setPassword('')
       await load()
