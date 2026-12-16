@@ -129,6 +129,7 @@ export function CheckIn({ gameKey }) {
   return <section className="card narrow"><h1>Match check-in</h1>
     {error && <p className="notice error">{error} <a href={'/owner?checkin=' + encodeURIComponent(gameKey)}>Staff sign-in</a></p>}
     {data && <><p>{data.pitch} · {localDate(data.starts)} · {localTime(data.starts)}</p>
+      <CheckCode gameKey={gameKey}/>
       <h3>{data.players.filter((player) => player.created).length} of {data.players.length} arrived</h3>
       {data.players.map((player) => <div className="card-heading" key={player.id}>{player.name}
         <button className="secondary" disabled={!!player.created || data.status !== 'confirmed'} onClick={() => mark(player.id)}>

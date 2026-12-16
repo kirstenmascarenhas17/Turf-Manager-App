@@ -3,7 +3,7 @@ import { openTestCheckout } from './checkout'
 import { useCallback, useEffect, useState } from 'react'
 import './App.css'
 
-import { money, localDate, localTime, api, gameURL, venueKey, dateKey, dateTime, today, newKey, whatsapp, labels } from './shared'
+import { money, localDate, localTime, api, gameURL, venueKey, dateKey, dateTime, today, newKey, whatsapp, labels, tz } from './shared'
 
 function Frame({ children }) {
   return <>
@@ -86,7 +86,7 @@ function BookingForm({ slot, onClose }) {
     <div className="card-heading"><div><p className="kicker">Your selection</p><h2>{slot.pitch} · {localTime(slot.starts)}</h2></div>
       <button className="quiet" onClick={onClose}>Clear</button></div>
     <p className="muted">{localDate(slot.starts)} · {money(slot.price)} total · {money(slot.price / 4)} advance</p>
-    <p className="input-help">Cancel through the owner at least {slot.free_hours} hours before kick-off for a full demo refund. Later cancellations retain the advance.</p>
+    <p className="input-help">Cancel at least {slot.free_hours} hours before kick-off for a full demo refund. Later cancellations retain the advance.</p>
     <form onSubmit={reserve}>
       <label>Organizer name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required autoComplete="name"/></label>
       <div className="form-row">
@@ -478,6 +478,7 @@ function OwnerPage() {
         <tbody>{visible.map((slot) => <tr key={slot.id}><td>{localTime(slot.starts)}</td><td>{slot.pitch}</td>
           <td><Badge status={slot.status}/></td><td>{slot.organizer || '—'}</td>{!staff && <td>{slot.received == null ? '—' : money(slot.received)}</td>}
           <td><div className="table-actions">
+            {slot.game_key && !staff && <a className="quiet" href={'/game/' + slot.game_key}>Open game</a>}
             {slot.game_key && <a className="quiet" href={'/checkin/' + slot.game_key}>Check in</a>}
             {slot.status === 'open' && <><button className="quiet" disabled={busy} onClick={() => { setManual(slot); setOrganizer('') }}>Book</button>
               {!staff && <button className="quiet" disabled={busy} onClick={() => change(slot, 'block')}>Block</button>}</>}
