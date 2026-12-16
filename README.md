@@ -4,6 +4,19 @@ Turf Manager is a mobile-friendly football booking and cost-sharing app. The dem
 
 **Booking race result** — 12 synchronized requests targeted the same slot on SQLite. One acquired the hold and 11 returned HTTP 409. The test releases all contenders from a barrier, retries the winning request, and checks that the same reservation comes back. This is a correctness check on the local demo, not a throughput benchmark.
 
+## Explore match management
+
+Start the isolated demo with `python scripts/demo.py` after building the frontend. Open [the demo page](http://127.0.0.1:8790/demo). Try as player creates or reuses a fictional nine-player booking on the local server. To test several players use separate browser profiles.
+
+- **My games** lists bookings managed in this tab. Organizer keys live in session storage. Duplicate next week copies the pitch and kick-off time into a separate match. Preview weekly dates checks up to four additional dates in the 35-day calendar. The entire selection must be free before simulated advances are confirmed. Each new game starts with a fresh roster. Cancel one date or that date and later matches in its series.
+- **Waitlist** offers an open spot in queue order for up to ten minutes. Opening the game or changing an RSVP refreshes offers. Keep the page open for five-second polling. An organizer can also create one single-use substitute link for an unreserved vacancy. It expires after fifteen minutes or at kick-off. A regular RSVP can fill the vacancy first.
+- **Check-in** opens through the match QR code or the owner calendar. A signed-in owner or staff member marks each confirmed player present. With a loopback URL, click the QR on the same computer. A separate phone needs a reachable deployment.
+- **Staff access** on a persistent installation uses `python backend/owners.py staff@example.test five-yard --staff` and the password prompt. Staff can enter manual bookings, mark attendance, complete sessions and log no-shows. The owner controls rates, blocks, cancellations and financial reports. Calendar edits, rate updates and check-ins appear in the activity log.
+- **Analytics** groups available inventory by weekday and hour in IST, excluding blocks. The report covers 27 prior days through six days ahead, limited to generated calendar data. Net simulated receipts include refunds. CSV amounts are integer paise.
+- **Recordings** appear on the demo page when `walkthrough/organizer-owner.webm` and `walkthrough/player.webm` are present. Extract a successful CI artifact into that directory or run the recorder below.
+
+The local SQLite suite also tests four concurrent claims against one substitute link. Exactly one claim succeeds. Repeat with `python backend/test_flow.py -v`.
+
 ## Quick walkthrough
 
 After installing dependencies and building the frontend below, run `python scripts/demo.py`. Open [the fresh demo](http://127.0.0.1:8790) or [Harbour](http://127.0.0.1:8790/harbour). Stop with Ctrl+C and restart for a clean walkthrough. The temporary database is independent of saved bookings.
