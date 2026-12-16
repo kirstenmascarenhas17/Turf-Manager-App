@@ -68,6 +68,32 @@ class BookingFlow(unittest.TestCase):
         self.assertIn(status, (expected,) if isinstance(expected, int) else expected, payload)
         return status, payload.decode() if web else (json.loads(payload) if payload else None), response_headers
 
+    def test_cross_device_profile(self):
+        credentials = dict(username=key(), password=key())
+        def auth(action, data):
+            headers = self.call("/player/" + action, data, expected=204)[2]
+            return {"cookie": headers["set-cookie"].split(";")[0]}
+
+        first = auth("register", dict(**credentials, name="Ria"))
+        self.call("/player/register", dict(**credentials, name="Ria"), expected=409)
+        self.call("/player/login", dict(credentials, password=key()), expected=401)
+        slot = self.available_slot()
+        game = self.call("/reservations", self.booking_payload(slot), first)[1]
+        _, path, _ = self.create_game()
+        joined = self.call(path + "/rsvp", dict(name="Ria", status="in"), first)[1]
+        self.call(path + "/rsvp", dict(name="Duplicate", status="in"), first, expected=409)
+        second = auth("login", credentials)
+        profile = self.call("/player/me", headers=second)[1]
+        self.assertEqual(profile["games"][game["key"]]["manager"], game["manager"])
+        self.assertEqual(profile["games"][path.split("/")[-1]], dict(manager=None, player=joined["player_token"]))
+        other = auth("register", dict(username=key(), password=key(), name="Ria"))
+        self.assertEqual(self.call("/player/me", headers=other)[1]["games"], {})
+        self.call("/player/profile", dict(name="Riya", position="Forward"), second, expected=204)
+        self.assertEqual(self.call("/player/me", headers=first)[1]["position"], "Forward")
+        self.call("/player/logout", {}, first, expected=204)
+        self.assertIsNone(self.call("/player/me", headers=first)[1])
+        self.assertIsNotNone(self.call("/player/me", headers=second)[1])
+
     def available_slot(self):
         _, slots, _ = self.call("/slots")
         return next(slot for slot in slots if slot["status"] == "open")

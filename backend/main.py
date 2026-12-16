@@ -1,3 +1,4 @@
+import accounts
 import csv
 import io
 import gateway
@@ -46,6 +47,7 @@ async def lifespan(_):
 
 
 app = FastAPI(title="Turf Manager", lifespan=lifespan)
+app.include_router(accounts.router)
 
 
 class OwnerLogin(BaseModel):
@@ -516,7 +518,7 @@ def managed(db, key, secret):
 
 
 @app.post("/api/games/{key}/repeat")
-def repeat(key: str, body: Repeat, manager: Annotated[str, Header(alias="X-Game-Manager")]):
+def repeat(key: str, body: Repeat, manager: Annotated[str, Header(alias="X-Game-Manager")], cookie: accounts.Session = None):
     with transaction() as db:
         original = lock_booking(db, key)
         managed(db, key, manager)
@@ -565,6 +567,7 @@ def repeat(key: str, body: Repeat, manager: Annotated[str, Header(alias="X-Game-
             confirm(db, row)
             if not body.duplicate:
                 db.execute(insert(series).values(booking_id=identifier, root=root))
+            accounts.link_booking(db, cookie, identifier, player_id)
             games.append({"key": row["share_token"], "manager": row["manager_token"]})
         return games
 
@@ -615,7 +618,7 @@ def sample_match():
 
 
 @app.post("/api/reservations")
-def reserve(body: Reservation):
+def reserve(body: Reservation, cookie: accounts.Session = None):
     if body.request_key.startswith("sample:"):
         fail(422, "Reserved request key.")
     if not equal_secret(body.otp, DEMO_OTP):
@@ -641,9 +644,11 @@ def reserve(body: Reservation):
                 total = connection.scalar(select(bookings.c.total).where(bookings.c.id == booking_id))
                 if body.expected_total != total:
                     fail(409, "The rate changed. Refresh availability and check the new price.")
+            player_id = None
             if body.playing:
-                insert_id(connection, players, booking_id=booking_id, name=body.name,
+                player_id = insert_id(connection, players, booking_id=booking_id, name=body.name,
                           token=token(), status="in", organizer=1)
+            accounts.link_booking(connection, cookie, booking_id, player_id)
             result = one(connection, select(bookings).where(bookings.c.id == booking_id), "Reservation not found.")
             return {"key": result["share_token"], "manager": result["manager_token"]}
     except IntegrityError:
@@ -678,7 +683,7 @@ def substitute(share_token: str, manager: Annotated[str, Header(alias="X-Game-Ma
 
 
 @app.post("/api/games/{share_token}/rsvp")
-def rsvp(share_token: str, body: RSVP):
+def rsvp(share_token: str, body: RSVP, cookie: accounts.Session = None):
     with transaction() as connection:
         booking = lock_booking(connection, share_token)
         if booking["status"] != "confirmed" or booking["starts"] <= now():
@@ -710,6 +715,13 @@ def rsvp(share_token: str, body: RSVP):
             insert_id(connection, players, booking_id=booking["id"], name=body.name,
                       token=player_token, status=body.status, organizer=0)
         player_id = connection.scalar(select(players.c.id).where(players.c.token == player_token))
+        uid = accounts.current(connection, cookie)
+        if existing:
+            owner = connection.scalar(select(accounts.memberships.c.profile_id).where(
+                accounts.memberships.c.player_id == player_id))
+            if owner and owner != uid:
+                fail(403, "Sign in to the original player account.")
+        accounts.link_rsvp(connection, uid, booking["id"], player_id)
         update_queue(connection, player_id, body.status, offers)
         if body.status != "in" and connection.scalar(select(arrivals.c.created).where(arrivals.c.player_id == player_id)):
             fail(409, "Already checked in.")

@@ -252,3 +252,25 @@ arrivals = Table(
     Column("player_id", ForeignKey("players.id"), primary_key=True),
     Column("created", BigInteger, nullable=False),
 )
+
+profiles = Table(
+    "profiles", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("username", String(32), unique=True, nullable=False),
+    Column("name", String(60), nullable=False),
+    Column("position", String(20), nullable=False),
+    Column("password_hash", String(180), nullable=False),
+)
+player_sessions = Table(
+    "player_sessions", metadata,
+    Column("digest", String(64), primary_key=True),
+    Column("profile_id", ForeignKey("profiles.id"), nullable=False),
+    Column("expires", BigInteger, nullable=False),
+)
+memberships = Table(
+    "memberships", metadata,
+    Column("profile_id", ForeignKey("profiles.id"), primary_key=True),
+    Column("booking_id", ForeignKey("bookings.id"), primary_key=True),
+    Column("player_id", ForeignKey("players.id"), unique=True),
+    Column("managing", Integer, nullable=False),
+)
