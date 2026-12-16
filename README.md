@@ -4,11 +4,22 @@ Turf Manager is a mobile-friendly football booking and cost-sharing app. The dem
 
 **Booking race result** — 12 synchronized requests targeted the same slot on SQLite. One acquired the hold and 11 returned HTTP 409. The test releases all contenders from a barrier, retries the winning request, and checks that the same reservation comes back. This is a correctness check on the local demo, not a throughput benchmark.
 
+## Booking interface
+
+Choose English, Hindi or Marathi in the header. The app remembers language and theme choices on this device. The first visit uses the device colour scheme. Browser motion preferences also apply.
+
+- **Explore venues** opens a zoomable, illustrative map of the two fictional Mumbai turfs. Select either pin to check availability for the selected day. Following the booking link carries that date across venues.
+- **Calendar** expands the scrolling strip into a grid. Green means more than 30% of slots are open, amber means up to 30% are open and red means none are available. Each day shows the remaining count or a closed label.
+- **Invitations** appear in the organizer's share panel after booking confirmation. Download the PNG or share it on supported devices. The QR encodes the public game link. A localhost link works only on the machine running the demo.
+- **Install** is available from the header or browser menu on supported browsers. Use the built frontend on localhost or HTTPS. Offline mode shows a reconnect screen. Booking and payment data are never cached by the service worker.
+- **Checks** run with `node test-ui.mjs` inside the frontend directory after a production build. The browser walkthrough also checks a 390px viewport, the map, language and theme persistence, date selection and PNG export.
+
 ## Explore match management
 
 Start the isolated demo with `python scripts/demo.py` after building the frontend. Open [the demo page](http://127.0.0.1:8790/demo). Try as player creates or reuses a fictional nine-player booking on the local server. To test several players use separate browser profiles.
 
-- **My games** lists bookings managed in this tab. Organizer keys live in session storage. Duplicate next week copies the pitch and kick-off time into a separate match. Preview weekly dates checks up to four additional dates in the 35-day calendar. The entire selection must be free before simulated advances are confirmed. Each new game starts with a fresh roster. Cancel one date or that date and later matches in its series.
+- **Player accounts** are optional. Visit /profile to create a demo username and password (12+ characters), set your name and preferred position, or sign out. Use fictional credentials. Sessions last seven days. The isolated demo loses all accounts when restarted. Password recovery and login throttling are pending.
+- **My games** lists matches booked or joined while signed in, including weekly copies. Sign in from another browser on the same server to recover them. Guest organizer keys stay in the original tab. Guest games are separate and never imported by name or phone number. Duplicate next week copies the pitch and kick-off time into a separate match. Preview weekly dates checks up to four additional dates in the 35-day calendar. The entire selection must be free before simulated advances are confirmed. Each new game starts with a fresh roster. Cancel one date or that date and later matches in its series.
 - **Waitlist** offers an open spot in queue order for up to ten minutes. Opening the game or changing an RSVP refreshes offers. Keep the page open for five-second polling. An organizer can also create one single-use substitute link for an unreserved vacancy. It expires after fifteen minutes or at kick-off. A regular RSVP can fill the vacancy first.
 - **Check-in** opens through the match QR code or the owner calendar. A signed-in owner or staff member marks each confirmed player present. With a loopback URL, click the QR on the same computer. A separate phone needs a reachable deployment.
 - **Staff access** on a persistent installation uses `python backend/owners.py staff@example.test five-yard --staff` and the password prompt. Staff can enter manual bookings, mark attendance, complete sessions and log no-shows. The owner controls rates, blocks, cancellations and financial reports. Calendar edits, rate updates and check-ins appear in the activity log.

@@ -6,6 +6,31 @@ BASE = "http://127.0.0.1:8790"
 OUTPUT = Path("walkthrough")
 
 
+def verify_mobile(browser):
+    context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="light")
+    page = context.new_page()
+    page.goto(BASE)
+    expect(page.locator(".mobile-tabs")).to_be_visible()
+    page.get_by_role("button", name="Dark mode").click()
+    page.get_by_role("button", name="Calendar").click()
+    expect(page.locator(".date-strip.expanded")).to_be_visible()
+    page.locator(".day").nth(1).click()
+    page.locator(".discovery summary").click()
+    page.get_by_role("button", name="Harbour Football Park", exact=True).click()
+    page.get_by_role("button", name="Zoom in").click()
+    expect(page.locator(".map-availability span")).to_contain_text("Open slots")
+    page.locator(".venue-list a").click()
+    expect(page.locator(".day").nth(1)).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".pitch-card h3")).to_have_text("Harbour Pitch")
+    for lang in ("hi", "mr", "en"):
+        page.locator(".prefs select").select_option(lang)
+        expect(page.locator("html")).to_have_attribute("lang", lang)
+        expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+        expect(page.locator(".pitch-card")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    context.close()
+
+
 def record(browser):
     context = browser.new_context(
         viewport={"width": 1280, "height": 900},
@@ -22,6 +47,10 @@ def record(browser):
     page.get_by_text("Hold slot and continue").click()
     page.get_by_text("Pay demo advance").click()
     expect(page.get_by_role("heading", name="Share the game")).to_be_visible()
+    with page.expect_download() as saved:
+        page.get_by_role("button", name="Download PNG").click()
+    assert saved.value.suggested_filename == "turf-match.png"
+    assert saved.value.path().read_bytes().startswith(b"\x89PNG")
     link = page.get_by_label("Game link").input_value()
     mobile = browser.new_context(viewport={"width": 390, "height": 844}, record_video_dir=str(OUTPUT))
     player = mobile.new_page()
@@ -56,6 +85,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         try:
+            verify_mobile(browser)
             record(browser)
         finally:
             browser.close()
