@@ -1,3 +1,4 @@
+import gateway
 import os
 import re
 import secrets
@@ -7,7 +8,7 @@ from pathlib import Path
 from time import time
 from typing import Annotated, Literal
 
-from fastapi import Cookie, FastAPI, Header, HTTPException, Response
+from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
@@ -15,7 +16,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from worker import schedule
-from store import reminders
+from store import gateway_events, orders, reminders
 from owners import VENUES, login, pitch_ids, require_owner, revoke
 from store import policies, rules, IST, bookings, courts, engine, ledger, players, prepare_sqlite, seed, slots, transaction
 
@@ -197,6 +198,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         "venue": next(name for name, ids in VENUES.values() if court["id"] in ids),
         "key": booking["share_token"], "status": booking["status"], "starts": booking["starts"],
         "ends": booking["ends"], "expires": booking["expires"], "pitch": court["name"],
+        "gateway": gateway.enabled(),
         "free_hours": cancellation_window(connection, booking),
         "capacity": court["capacity"], "total": booking["total"], "advance": booking["advance"],
         "received": sum(net_amount(entry) for entry in entries),
@@ -360,6 +362,8 @@ def change_slot(slot_id: int, body: SlotChange, turf_owner: Annotated[str | None
         if body.action == "cancel":
             if existing["starts"] <= now():
                 fail(409, "Kick-off has passed.")
+            if connection.scalar(select(orders.c.id).where(orders.c.booking_id == existing["id"])):
+                fail(409, "Review this test gateway order and refunds in Razorpay before cancellation.")
             free = existing["starts"] - now() >= 3600 * cancellation_window(connection, existing)
             for entry in received(connection, existing["id"]):
                 if entry["kind"] == "share" or (free and entry["kind"] == "advance"):
@@ -436,7 +440,7 @@ def rsvp(share_token: str, body: RSVP):
         return {"player_token": player_token}
 
 
-@app.post("/api/games/{share_token}/payments", status_code=204)
+@app.post("/api/games/{share_token}/payments")
 def payment(
     share_token: str, body: Payment,
     manager: Annotated[str | None, Header(alias="X-Game-Manager")] = None,
@@ -466,13 +470,11 @@ def payment(
             if previous:
                 if (previous["booking_id"], previous["player_id"], previous["kind"]) != (booking["id"], player_id, kind):
                     fail(409, "This event key belongs to another payment.")
-                return
+                return Response(status_code=204)
             if kind == "advance":
                 if booking["status"] != "held" or booking["starts"] <= now():
                     fail(409, "This hold is no longer payable.")
                 amount = booking["advance"]
-                schedule(connection, booking)
-                connection.execute(update(bookings).where(bookings.c.id == booking["id"]).values(status="confirmed"))
             else:
                 if booking["status"] != "confirmed" or booking["starts"] <= now():
                     fail(409, "Checkout is closed for this booking.")
@@ -482,10 +484,54 @@ def payment(
                     fail(409, "There is no outstanding balance.")
             if amount != body.expected_amount:
                 fail(409, "The amount changed. Review the current balance before trying again.")
+            if gateway.enabled():
+                return gateway.checkout(connection, booking["id"], player_id, kind, amount, body.event_key)
+            if kind == "advance":
+                confirm(connection, booking)
             insert_id(connection, ledger, booking_id=booking["id"], player_id=player_id,
                       kind=kind, amount=amount, event_key=body.event_key)
+            return Response(status_code=204)
     except IntegrityError:
         fail(409, "This payment event has already been used.")
+
+
+def confirm(db, booking):
+    schedule(db, booking)
+    db.execute(update(bookings).where(bookings.c.id == booking["id"]).values(status="confirmed"))
+
+
+@app.post("/api/razorpay/webhook", status_code=204)
+async def webhook(request: Request):
+    event = gateway.verify(await request.body(), request.headers.get("x-razorpay-signature", ""))
+    if not event:
+        return
+    with transaction() as db:
+        order = gateway.resolve_order(db, event)
+        if not order:
+            return
+        share = db.scalar(select(bookings.c.share_token).where(bookings.c.id == order.booking_id))
+        booking = lock_booking(db, share)
+        payable = booking["starts"] > now()
+        if order.kind == "advance":
+            payable = payable and booking["status"] == "held"
+        else:
+            viewer = db.scalar(select(players.c.token).where(players.c.id == order.player_id))
+            payable = payable and booking["status"] == "confirmed" and (
+                game_view(db, booking, viewer=viewer)["player"]["balance"] == order.amount
+            )
+        if gateway.apply_event(db, event, order, payable):
+            confirm(db, booking)
+
+
+@app.get("/api/owner/events")
+def payment_history(turf_owner: Annotated[str | None, Cookie()] = None):
+    venue = require_owner(turf_owner)
+    with engine.connect() as db:
+        query = select(gateway_events.c.status, gateway_events.c.amount, bookings.c.organizer,
+                       bookings.c.starts).select_from(gateway_events.join(orders).join(bookings)).where(
+            bookings.c.court_id.in_(pitch_ids(venue))
+        )
+        return [dict(row) for row in db.execute(query.order_by(bookings.c.starts.desc()).limit(100)).mappings()]
 
 
 web = Path(__file__).resolve().parent.parent / "frontend" / "dist"
