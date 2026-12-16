@@ -1,43 +1,9 @@
+import { CheckIn, Operations, MatchTools, Organizer, Demo } from './Features'
 import { openTestCheckout } from './checkout'
 import { useCallback, useEffect, useState } from 'react'
 import './App.css'
 
-const money = (paise) => new Intl.NumberFormat('en-IN', {
-  style: 'currency', currency: 'INR', maximumFractionDigits: paise % 100 ? 2 : 0,
-}).format(paise / 100)
-const venueKey = window.location.pathname === '/harbour' ? 'harbour' : 'five-yard'
-const tz = 'Asia/Kolkata'
-const dateFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' })
-const timeFormat = new Intl.DateTimeFormat('en-IN', { timeZone: tz, hour: 'numeric', minute: '2-digit' })
-const dateKey = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
-const dateTime = (value) => new Date(value * 1000)
-const localTime = (value) => timeFormat.format(dateTime(value))
-const localDate = (value) => dateFormat.format(dateTime(value))
-const today = () => dateKey.format(new Date())
-const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), (byte) => byte.toString(16).padStart(2, '0')).join('')
-const gameURL = (key) => new URL('/game/' + key, window.location.origin).href
-const whatsapp = (message) => 'https://wa.me/?text=' + encodeURIComponent(message)
-
-const labels = {
-  open: 'Open', blocked: 'Blocked', held: 'Held', confirmed: 'Booked', past: 'Closed',
-  completed: 'Completed', no_show: 'No-show', expired: 'Expired', cancelled: 'Cancelled',
-}
-
-async function api(path, { body, headers, method, signal } = {}) {
-  const response = await fetch('/api' + path, {
-    method: method || (body ? 'POST' : 'GET'),
-    headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
-  })
-  if (response.status === 204) return null
-  const data = await response.json()
-  if (!response.ok) {
-    const message = typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg
-    throw Object.assign(new Error(message || 'The request could not be completed.'), { status: response.status })
-  }
-  return data
-}
+import { money, localDate, localTime, api, gameURL, venueKey, dateKey, dateTime, today, newKey, whatsapp, labels } from './shared'
 
 function Frame({ children }) {
   return <>
@@ -46,6 +12,8 @@ function Frame({ children }) {
         <a className="brand" href="/"><span className="brand-mark" aria-hidden="true">↗</span>Turf Manager</a>
         <nav aria-label="Main">
           <a href="/">Book a pitch</a>
+          <a href="/organizer">My games</a>
+          <a href="/demo">Demo</a>
           <a className="owner-link" href="/owner">Owner desk <span aria-hidden="true">↗</span></a>
         </nav>
       </div>
@@ -192,6 +160,7 @@ function BookPage() {
 }
 
 function GamePage({ gameKey }) {
+  const invite = new URLSearchParams(window.location.search).get('sub')
   const manager = sessionStorage.getItem('manager:' + gameKey)
   const [playerToken, setPlayerToken] = useState(() => localStorage.getItem('player:' + gameKey))
   const [game, setGame] = useState(null)
@@ -245,8 +214,9 @@ function GamePage({ gameKey }) {
     if (!playerName) { setError('Enter your name first.'); return }
     act(async () => {
       const result = await api('/games/' + gameKey + '/rsvp', {
-        body: { name: playerName, status, player_token: playerToken || game.player_token },
+        body: { name: playerName, status, substitute: status === 'in' ? invite : null, player_token: playerToken || game.player_token },
       })
+      if (invite) window.history.replaceState(null, '', '/game/' + gameKey)
       localStorage.setItem('player:' + gameKey, result.player_token)
       setPlayerToken(result.player_token)
       if (playerToken === result.player_token) await reload()
@@ -312,9 +282,17 @@ function GamePage({ gameKey }) {
         <section className="card"><h2>Your RSVP</h2>
           {isOpen ? <>
             <label>Display name<input value={name ?? game.player?.name ?? ''} maxLength={60} onChange={(e) => setName(e.target.value)}/></label>
-            <div className="button-row"><button className={'secondary ' + (game.player?.status === 'in' ? 'active' : '')}
-              disabled={busy} onClick={() => submitRSVP('in')}>I’m in</button>
-              <button className={'secondary ' + (game.player?.status === 'out' ? 'active' : '')} disabled={busy} onClick={() => submitRSVP('out')}>I’m out</button></div>
+            <p className="muted">{game.waiting} waiting · {game.available} open</p>
+            {game.player?.offer && <Notice>{game.player.offer.expires
+              ? 'Spot offered until ' + localTime(game.player.offer.expires) + ' IST'
+              : 'Waitlist position ' + game.player.offer.position}</Notice>}
+            <div className="button-row">
+              {invite || game.available || game.player?.offer?.expires || game.player?.status === 'in'
+                ? <button className="primary" disabled={busy} onClick={() => submitRSVP('in')}>
+                    {invite ? 'Claim substitute spot' : game.player?.offer ? 'Accept spot' : 'I’m in'}</button>
+                : <button className="secondary" disabled={busy || !!game.player?.offer} onClick={() => submitRSVP('waiting')}>Join waitlist</button>}
+              <button className="secondary" disabled={busy} onClick={() => submitRSVP('out')}>I’m out</button>
+            </div>
           </> : <p className="muted">RSVPs and checkout are closed.</p>}
           {game.player && <dl className="receipt"><div><dt>Your share</dt><dd>{money(game.player.share)}</dd></div>
             <div><dt>Paid</dt><dd>{money(game.player.paid)}</dd></div>
@@ -331,6 +309,7 @@ function GamePage({ gameKey }) {
           {game.unassigned_credit > 0 && <Notice>Organizer advance credit {money(game.unassigned_credit)}</Notice>}
         </section>}
       </div>
+      {game.manage && isOpen && <MatchTools game={game} manager={manager} reload={reload}/>}
       {game.manage && game.settlements.length > 0 && <details className="card roster">
         <summary>Payment history ({game.settlements.length})</summary>
         <dl className="receipt">{game.settlements.map((entry, index) =>
@@ -341,7 +320,7 @@ function GamePage({ gameKey }) {
         <a className="secondary" href={whatsapp('Football reminder: check your RSVP and outstanding share at ' + publicLink)} target="_blank" rel="noreferrer">Share reminder ↗</a></div>
         {game.roster.length ? <div className="table-wrap"><table><thead><tr><th>Player</th><th>RSVP</th><th>Share</th><th>Paid</th><th>Balance</th></tr></thead>
           <tbody>{game.roster.map((player, index) => <tr key={index}><td>{player.name}{player.organizer ? ' · Organizer' : ''}</td>
-            <td>{player.status === 'in' ? 'In' : 'Out'}</td><td>{money(player.share)}</td><td>{money(player.paid)}</td>
+            <td>{player.offer?.expires ? 'Offered' : player.status}</td><td>{money(player.share)}</td><td>{money(player.paid)}</td>
             <td>{player.balance < 0 ? money(-player.balance) + ' credit' : money(player.balance)}</td></tr>)}</tbody></table></div> : <p className="muted">Nobody has joined yet.</p>}
       </section>}
     </>}
@@ -430,6 +409,7 @@ function OwnerPage() {
       <button className="primary">Open owner desk <span aria-hidden="true">→</span></button></form>
   </section>
 
+  const staff = rows[0]?.role === "staff"
   const pitchOptions = [...new Map(rows.map((row) => [row.court_id, row])).values()]
   const visible = rows.filter((slot) => dateKey.format(dateTime(slot.starts)) === date)
   const summaryRows = weekly ? rows.filter((slot) => {
@@ -445,6 +425,7 @@ function OwnerPage() {
         try { await api('/owner/logout', { method: 'POST' }); setRows(null); setHistory(null) }
         catch (problem) { setError(problem.message) }
       }}>Sign out</button></section>
+    {!staff && <>
     <div className="card-heading"><h2>Booking summary</h2><button className="secondary" aria-pressed={weekly} onClick={() => setWeekly(!weekly)}>
       {weekly ? 'Show selected day' : 'Show next 7 days'}</button></div>
     <p className="muted">{weekly ? 'Available dates over the next seven days from ' : 'Totals for '}{date}</p>
@@ -483,21 +464,23 @@ function OwnerPage() {
       {!history.events.length && <p>No test gateway events.</p>}
       {history.events.map((item, index) => <p key={index}>{item.organizer} · {money(item.amount)} · {item.status}</p>)}
     </section>}
+    <Operations/>
+    </>}
     <section className="card roster"><h2>Pitch calendar</h2><DayPicker rows={rows} date={date} onChange={(value) => { setDate(value); setManual(null) }}/>
       <Notice error>{error}</Notice>
       {manual && <form className="manual" onSubmit={(event) => { event.preventDefault(); change(manual, 'manual', organizer) }}>
         <label>{manual.pitch} at {localTime(manual.starts)}<input placeholder="Organizer name" value={organizer} maxLength={60} required onChange={(e) => setOrganizer(e.target.value)}/></label>
         <button className="primary" disabled={busy}>Save booking</button><button type="button" className="quiet" onClick={() => setManual(null)}>Cancel</button>
       </form>}
-      <div className="table-wrap"><table><thead><tr><th>Time</th><th>Pitch</th><th>Status</th><th>Organizer</th><th>Received</th><th>Actions</th></tr></thead>
+      <div className="table-wrap"><table><thead><tr><th>Time</th><th>Pitch</th><th>Status</th><th>Organizer</th>{!staff && <th>Received</th>}<th>Actions</th></tr></thead>
         <tbody>{visible.map((slot) => <tr key={slot.id}><td>{localTime(slot.starts)}</td><td>{slot.pitch}</td>
-          <td><Badge status={slot.status}/></td><td>{slot.organizer || '—'}</td><td>{slot.received == null ? '—' : money(slot.received)}</td>
+          <td><Badge status={slot.status}/></td><td>{slot.organizer || '—'}</td>{!staff && <td>{slot.received == null ? '—' : money(slot.received)}</td>}
           <td><div className="table-actions">
-            {slot.game_key && <a className="quiet" href={'/game/' + slot.game_key}>Open game</a>}
+            {slot.game_key && <a className="quiet" href={'/checkin/' + slot.game_key}>Check in</a>}
             {slot.status === 'open' && <><button className="quiet" disabled={busy} onClick={() => { setManual(slot); setOrganizer('') }}>Book</button>
-              <button className="quiet" disabled={busy} onClick={() => change(slot, 'block')}>Block</button></>}
-            {slot.status === 'blocked' && <button className="quiet" disabled={busy} onClick={() => change(slot, 'unblock')}>Unblock</button>}
-            {slot.status === 'confirmed' && slot.cancellable && <button className="quiet" disabled={busy} onClick={() => {
+              {!staff && <button className="quiet" disabled={busy} onClick={() => change(slot, 'block')}>Block</button>}</>}
+            {!staff && slot.status === 'blocked' && <button className="quiet" disabled={busy} onClick={() => change(slot, 'unblock')}>Unblock</button>}
+            {!staff && slot.status === 'confirmed' && slot.cancellable && <button className="quiet" disabled={busy} onClick={() => {
               if (window.confirm('Cancel this booking and apply its refund policy?')) change(slot, 'cancel')
             }}>Cancel booking</button>}
             {slot.status === 'confirmed' && slot.ended && <>
@@ -510,6 +493,9 @@ function OwnerPage() {
 
 export default function App() {
   const page = window.location.pathname
+  if (page === '/demo') return <Frame><Demo/></Frame>
+  if (page === '/organizer') return <Frame><Organizer/></Frame>
+  if (page.startsWith('/checkin/')) return <Frame><CheckIn gameKey={page.split('/')[2]}/></Frame>
   const gameKey = /^\/game\/([\w-]+)\/?$/.exec(page)?.[1]
   return <Frame>{gameKey ? <GamePage gameKey={gameKey}/> : page === '/owner' ? <OwnerPage/> : <BookPage/>}</Frame>
 }
