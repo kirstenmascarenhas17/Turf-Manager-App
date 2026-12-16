@@ -144,7 +144,7 @@ def seed(connection, today=None):
     ])
     today = today or datetime.now(IST).date()
     available = []
-    for offset in range(8):
+    for offset in range(35):
         day = today + timedelta(days=offset)
         for court_id in (1, 2, 3):
             for hour in (7, 8, 16, 17, 18, 19, 20, 21):
@@ -208,4 +208,47 @@ gateway_events = Table(
     Column("status", String(24), nullable=False),
     Column("amount", Integer, nullable=False),
     Column("payment_id", String(80), nullable=False),
+)
+
+queue = Table(
+    "waitlist", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("player_id", ForeignKey("players.id"), unique=True, nullable=False),
+    Column("expires", BigInteger),
+)
+invites = Table(
+    "substitutes", metadata,
+    Column("booking_id", ForeignKey("bookings.id"), primary_key=True),
+    Column("code", String(64), unique=True, nullable=False),
+    Column("expires", BigInteger, nullable=False),
+)
+series = Table(
+    "series", metadata,
+    Column("booking_id", ForeignKey("bookings.id"), primary_key=True),
+    Column("root", ForeignKey("bookings.id"), nullable=False, index=True),
+)
+staff = Table(
+    "staff", metadata,
+    Column("email", String(160), primary_key=True),
+    Column("password_hash", String(160), nullable=False),
+    Column("venue", String(64), nullable=False),
+)
+identities = Table(
+    "identities", metadata,
+    Column("digest", ForeignKey("owner_sessions.digest", ondelete="CASCADE"), primary_key=True),
+    Column("actor", String(160), nullable=False),
+    Column("role", String(16), nullable=False),
+)
+activity = Table(
+    "activity", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("venue", String(64), nullable=False),
+    Column("actor", String(160), nullable=False),
+    Column("action", String(300), nullable=False),
+    Column("created", BigInteger, nullable=False),
+)
+arrivals = Table(
+    "arrivals", metadata,
+    Column("player_id", ForeignKey("players.id"), primary_key=True),
+    Column("created", BigInteger, nullable=False),
 )
