@@ -1,3 +1,4 @@
+import { openTestCheckout } from './checkout'
 import { useCallback, useEffect, useState } from 'react'
 import './App.css'
 
@@ -250,10 +251,17 @@ function GamePage({ gameKey }) {
 
   function pay(amount, advance = false) {
     act(async () => {
-      await api('/games/' + gameKey + '/payments', {
+      const order = await api('/games/' + gameKey + '/payments', {
         headers: manager ? { 'X-Game-Manager': manager } : {},
         body: { event_key: eventKey, player_token: advance ? null : playerToken || game.player_token, expected_amount: amount },
       })
+      if (order) {
+        await openTestCheckout(order, (submitted) => {
+          if (submitted) setEventKey(newKey())
+          reload()
+        })
+        return
+      }
       setEventKey(newKey())
       await reload()
     })
@@ -283,8 +291,8 @@ function GamePage({ gameKey }) {
       <div className="card-heading"><h2>Advance checkout</h2><span className="clock">{minutes}:{seconds}</span></div>
       <p className="muted">Your pitch is held for up to 10 minutes.</p>
       <dl className="receipt"><div><dt>Pitch total</dt><dd>{money(game.total)}</dd></div><div><dt>Advance due now</dt><dd>{money(game.advance)}</dd></div></dl>
-      <p className="input-help">Simulated payment. No money will move.</p>
-      <button className="primary" onClick={() => pay(game.advance, true)} disabled={busy || !remaining}>Pay demo advance <span aria-hidden="true">→</span></button>
+      <p className="input-help">{game.gateway ? 'Razorpay test mode. Confirmation follows the signed payment event.' : 'Simulated payment. No money will move.'}</p>
+      <button className="primary" onClick={() => pay(game.advance, true)} disabled={busy || !remaining}>{game.gateway ? 'Open test checkout' : 'Pay demo advance'} <span aria-hidden="true">→</span></button>
     </section> : game.status === 'expired' ? <section className="card narrow"><h2>Your hold expired</h2>
       <p className="muted">Choose an open slot to start again.</p><a href="/" className="primary">Find a slot</a></section> : <>
       <div className="stat-grid">
@@ -304,7 +312,7 @@ function GamePage({ gameKey }) {
             <div><dt>Paid</dt><dd>{money(game.player.paid)}</dd></div>
             <div><dt>{game.player.balance < 0 ? 'Credit' : 'Amount due'}</dt><dd>{money(Math.abs(game.player.balance))}</dd></div></dl>}
           {isOpen && game.player?.balance > 0 && <button className="primary" disabled={busy}
-            onClick={() => pay(game.player.balance)}>Pay {money(game.player.balance)} in demo</button>}
+            onClick={() => pay(game.player.balance)}>Pay {money(game.player.balance)} {game.gateway ? 'in test mode' : 'in demo'}</button>}
           <p className="input-help">Shares update as players RSVP. Any overpayment appears as a credit.</p>
         </section>
         {game.manage && <section className="card"><h2>Share the game</h2>
