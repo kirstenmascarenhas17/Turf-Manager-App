@@ -291,3 +291,32 @@ availability = Table(
     Column("player_id", ForeignKey("players.id"), primary_key=True),
     Column("slot_id", ForeignKey("slots.id"), primary_key=True),
 )
+
+external_identities = Table(
+    "external_identities", metadata,
+    Column("provider", String(16), primary_key=True),
+    Column("subject", String(160), primary_key=True),
+    Column("profile_id", ForeignKey("profiles.id"), nullable=False),
+)
+request_limits = Table(
+    "request_limits", metadata,
+    Column("bucket", String(64), primary_key=True),
+    Column("window", BigInteger, primary_key=True),
+    Column("hits", Integer, nullable=False),
+)
+private_matches = Table(
+    "private_matches", metadata,
+    Column("booking_id", ForeignKey("bookings.id"), primary_key=True),
+)
+match_passes = Table(
+    "match_passes", metadata,
+    Column("digest", String(64), primary_key=True),
+    Column("booking_id", ForeignKey("private_matches.booking_id"), nullable=False, index=True),
+    Column("expires", BigInteger, nullable=False),
+)
+error_reports = Table(
+    "error_reports", metadata,
+    Column("id", String(32), primary_key=True),
+    Column("created", BigInteger, nullable=False),
+    Column("kind", String(80), nullable=False),
+)

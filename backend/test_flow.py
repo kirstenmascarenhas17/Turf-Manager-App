@@ -66,7 +66,7 @@ class BookingFlow(unittest.TestCase):
 
         status, payload, response_headers = asyncio.run(exchange())
         self.assertIn(status, (expected,) if isinstance(expected, int) else expected, payload)
-        return status, payload.decode() if web else (json.loads(payload) if payload else None), response_headers
+        return status, payload.decode() if web else (json.loads(payload) if payload and status != 303 else None), response_headers
 
     def test_cross_device_profile(self):
         credentials = dict(username=key(), password=key())
@@ -150,6 +150,72 @@ class BookingFlow(unittest.TestCase):
         roster = [dict(name=str(i), skill=i, role="Any") for i in (1, 2, 4, 5)]
         sides = teams(roster)
         self.assertEqual([sum(map(int, side)) for side in sides], [6, 6])
+
+
+    def test_private_match_passes(self):
+        slot = self.available_slot()
+        data = self.call("/reservations", dict(self.booking_payload(slot), private=True))[1]
+        path = "/games/" + data["key"]
+        manager = {"X-Game-Manager": data["manager"]}
+        self.call(path + "/payments", {"event_key": key(), "expected_amount": slot["price"] // 4},
+                  manager, expected=204)
+        self.call(path, expected=404)
+        self.call(path + "/rsvp", {"name": "Uninvited", "status": "in"}, expected=404)
+        self.call(path + "/private-invite", {"unused": 1}, expected=403)
+        first = self.call(path + "/private-invite", {"unused": 1}, manager)[1]
+        invitation = {"X-Match-Invite": first["code"]}
+        self.assertTrue(self.call(path, headers=invitation)[1]["private"])
+        player = self.call(path + "/rsvp", {"name": "Teammate", "status": "in"}, invitation)[1]
+        second = self.call(path + "/private-invite", {"unused": 1}, manager)[1]
+        self.call(path, headers=invitation, expected=404)
+        self.call(path, headers={"X-Match-Invite": second["code"]})
+        self.call(path + "/private-invite/revoke", {"unused": 1}, manager, expected=204)
+        self.call(path, headers={"X-Match-Invite": second["code"]}, expected=404)
+        self.call(path, headers={"X-Game-Player": player["player_token"]})
+
+    def test_production_boundaries(self):
+        import secrets
+        from fastapi import HTTPException
+        from production import limit
+        bucket = key()
+        limit(bucket, 1, 600)
+        with self.assertRaises(HTTPException) as blocked:
+            limit(bucket, 1, 600)
+        self.assertEqual(blocked.exception.status_code, 429)
+        self.call("/ready")
+        self.call("/admin/overview", expected=401)
+        headers = self.call("/owner/login", {"pin": os.getenv("TURF_OWNER_PIN", "246810")}, expected=204)[2]
+        auth = {"cookie": headers["set-cookie"].split(";")[0]}
+        self.call("/admin/overview", headers=auth, expected=403)
+        phone = "9" + str(secrets.randbelow(10**9)).zfill(9)
+        with patch("provider_auth.phone_call", return_value={"status": "pending"}):
+            self.call("/auth/phone/check", {"phone": phone, "code": "123456"}, expected=403)
+        with patch("provider_auth.phone_call", return_value={"status": "approved", "to": "+91"+phone}):
+            self.call("/auth/phone/start", {"phone": phone}, expected=204)
+            auth = self.call("/auth/phone/check", {"phone": phone, "code": "123456"}, expected=204)[2]
+        cookie = {"cookie": auth["set-cookie"].split(";")[0]}
+        self.assertIsNotNone(self.call("/player/me", headers=cookie)[1])
+        slot = self.available_slot()
+        with patch.dict(os.environ, {"TURF_HOSTED": "1", "TURF_PUBLIC_ORIGIN": "https://example.test"}):
+            other_phone = "8001234567" if phone != "8001234567" else "8001234568"
+            self.call("/reservations", dict(self.booking_payload(slot), phone=other_phone), cookie, expected=403)
+            untrusted = dict(cookie, origin="https://other.example")
+            body = dict(self.booking_payload(slot), phone=phone, otp="")
+            self.call("/reservations", body, untrusted, expected=403)
+            self.call("/reservations", body, cookie)
+            self.call("/demo/player", {"unused": 1}, expected=404)
+
+    def test_google_signin(self):
+        with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "example", "GOOGLE_CLIENT_SECRET": "test",
+                                     "TURF_PUBLIC_ORIGIN": "https://example.test"}):
+            response = self.call("/auth/google", expected=303)[2]
+            cookie = response["set-cookie"].split(";")[0]
+            state = cookie.split("=")[1].split(".")[0]
+            self.call("/auth/google/callback?code=test&state=wrong", headers={"cookie": cookie}, expected=400)
+            with patch("provider_auth.provider_call", side_effect=[
+                {"access_token": "test"}, {"sub": key(), "name": "Google Player"}
+            ]):
+                self.call("/auth/google/callback?code=test&state="+state, headers={"cookie": cookie}, expected=303)
 
 
     def available_slot(self):

@@ -68,7 +68,7 @@ def register(body: Registration, response: Response, cookie: Session = None):
 def sign_in(body: Credentials, response: Response, cookie: Session = None):
     with transaction() as db:
         row = db.execute(select(profiles).where(profiles.c.username == body.username.lower())).first()
-    salt, expected = row.password_hash.split(":") if row else ("00" * 16, "")
+    salt, expected = row.password_hash.split(":") if row and row.password_hash else ("00" * 16, "")
     if not secrets.compare_digest(password_hash(body.password, salt), expected):
         raise HTTPException(401, "Check your username and password.")
     with transaction() as db:

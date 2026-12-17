@@ -1,6 +1,8 @@
 import accounts
+import production
+import provider_auth
 import intelligence
-from store import availability, ratings, results
+from store import availability, ratings, results, private_matches, match_passes
 import csv
 import io
 import gateway
@@ -40,6 +42,8 @@ def now():
 
 @asynccontextmanager
 async def lifespan(_):
+    if production.hosted() and not production.public_origin().startswith("https://"):
+        raise RuntimeError("Set TURF_PUBLIC_ORIGIN to the public HTTPS origin.")
     if os.getenv("TURF_HOSTED") == "1" and engine.dialect.name != "postgresql":
         raise RuntimeError("Hosted demos require a PostgreSQL DATABASE_URL.")
     if engine.dialect.name == "sqlite":
@@ -50,6 +54,9 @@ async def lifespan(_):
 
 app = FastAPI(title="Turf Manager", lifespan=lifespan)
 app.include_router(accounts.router)
+app.include_router(provider_auth.router)
+app.include_router(production.router)
+app.middleware("http")(production.controls)
 
 
 class OwnerLogin(BaseModel):
@@ -62,8 +69,9 @@ class Reservation(BaseModel):
     slot_id: int
     name: Name
     phone: Annotated[str, StringConstraints(pattern=r"^[6-9][0-9]{9}$")]
-    otp: Annotated[str, StringConstraints(pattern=r"^[0-9]{6}$")]
+    otp: Annotated[str, StringConstraints(pattern=r"^(?:[0-9]{6})?$")] = ""
     playing: bool = True
+    private: bool = False
     expected_total: int | None = None
     request_key: Key
 
@@ -177,8 +185,24 @@ def net_amount(entry):
     return -entry["amount"] if entry["kind"] == "refund" else entry["amount"]
 
 
-def game_view(connection, booking, manager=None, viewer=None):
+def is_private(db, booking):
+    return db.scalar(select(private_matches.c.booking_id).where(private_matches.c.booking_id == booking["id"]))
+
+
+def valid_pass(db, booking, invitation):
+    return bool(invitation and db.scalar(select(match_passes.c.digest).where(
+        match_passes.c.digest == accounts.digest(invitation), match_passes.c.booking_id == booking["id"],
+        match_passes.c.expires > now())))
+
+
+def game_view(connection, booking, manager=None, viewer=None, invitation=None):
     managing = equal_secret(manager, booking["manager_token"])
+    private = bool(is_private(connection, booking))
+    if private and not managing:
+        known = viewer and connection.scalar(select(players.c.id).where(
+            players.c.booking_id == booking["id"], players.c.token == viewer))
+        if not known and not valid_pass(connection, booking, invitation):
+            fail(404, "Private match invitation required.")
     if booking["status"] in ("held", "expired", "blocked") and not managing:
         fail(404, "This game link is not available yet.")
     court = get_court(connection, booking["court_id"])
@@ -220,7 +244,7 @@ def game_view(connection, booking, manager=None, viewer=None):
         "series": bool(managing and connection.scalar(select(series.c.root).where(series.c.booking_id == booking["id"]))),
         "available": available, "waiting": len(offers),
         "substitute": invite.code if managing and invite else None,
-        "count": len(confirmed), "manage": managing,
+        "count": len(confirmed), "manage": managing, "private": private,
         "ended": booking["ends"] <= now(), "upcoming": booking["starts"] > now(),
         "rsvp_open": booking["status"] == "confirmed" and booking["starts"] > now(),
         "settlements": [
@@ -570,6 +594,8 @@ def repeat(key: str, body: Repeat, manager: Annotated[str, Header(alias="X-Game-
             confirm(db, row)
             if not body.duplicate:
                 db.execute(insert(series).values(booking_id=identifier, root=root))
+            if is_private(db, original):
+                db.execute(insert(private_matches).values(booking_id=identifier))
             accounts.link_booking(db, cookie, identifier, player_id)
             games.append({"key": row["share_token"], "manager": row["manager_token"]})
         return games
@@ -596,6 +622,8 @@ def cancel_dates(key: str, manager: Annotated[str, Header(alias="X-Game-Manager"
 
 @app.post("/api/demo/player")
 def sample_match():
+    if production.hosted():
+        fail(404, "The sample booking is available in the local demo.")
     if os.getenv("TURF_HOSTED") == "1" or gateway.enabled():
         fail(403, "Use a shared game link or launch the local demo.")
     ensure_calendar(datetime.now(IST).date())
@@ -624,16 +652,23 @@ def sample_match():
 def reserve(body: Reservation, cookie: accounts.Session = None):
     if body.request_key.startswith("sample:"):
         fail(422, "Reserved request key.")
-    if not equal_secret(body.otp, DEMO_OTP):
+    if not production.hosted() and not equal_secret(body.otp, DEMO_OTP):
         fail(403, "Use the six-digit local demo verification code.")
     try:
         with transaction() as connection:
+            if production.hosted() and not provider_auth.verified_phone(connection, cookie, body.phone):
+                fail(403, "Verify your mobile number before booking.")
             slot = lock_slot(connection, body.slot_id)
             expire(connection, body.slot_id)
             previous = connection.execute(
                 select(bookings).where(bookings.c.request_key == body.request_key)
             ).mappings().first()
             if previous:
+                if production.hosted() and not connection.scalar(select(accounts.memberships.c.profile_id).where(
+                    accounts.memberships.c.booking_id == previous["id"], accounts.memberships.c.managing == 1,
+                    accounts.memberships.c.profile_id == accounts.current(connection, cookie)
+                )):
+                    fail(409, "This reservation request is already in use.")
                 if previous["slot_id"] != body.slot_id or previous["organizer"] != body.name:
                     fail(409, "This request key belongs to another reservation.")
                 return {"key": previous["share_token"], "manager": previous["manager_token"]}
@@ -651,6 +686,8 @@ def reserve(body: Reservation, cookie: accounts.Session = None):
             if body.playing:
                 player_id = insert_id(connection, players, booking_id=booking_id, name=body.name,
                           token=token(), status="in", organizer=1)
+            if body.private:
+                connection.execute(insert(private_matches).values(booking_id=booking_id))
             accounts.link_booking(connection, cookie, booking_id, player_id)
             result = one(connection, select(bookings).where(bookings.c.id == booking_id), "Reservation not found.")
             return {"key": result["share_token"], "manager": result["manager_token"]}
@@ -663,10 +700,11 @@ def game(
     share_token: str,
     manager: Annotated[str | None, Header(alias="X-Game-Manager")] = None,
     viewer: Annotated[str | None, Header(alias="X-Game-Player")] = None,
+    invitation: Annotated[Key | None, Header(alias="X-Match-Invite")] = None,
 ):
     with transaction() as connection:
         booking = lock_booking(connection, share_token)
-        return game_view(connection, booking, manager, viewer)
+        return game_view(connection, booking, manager, viewer, invitation)
 
 
 @app.post("/api/games/{share_token}/substitute")
@@ -675,6 +713,8 @@ def substitute(share_token: str, manager: Annotated[str, Header(alias="X-Game-Ma
         booking = lock_booking(db, share_token)
         if not equal_secret(manager, booking["manager_token"]):
             fail(403, "Organizer access required.")
+        if is_private(db, booking):
+            fail(409, "Use the private invitation for this match.")
         view = game_view(db, booking, manager)
         if not view["available"]:
             fail(409, "No unreserved spot available.")
@@ -686,7 +726,8 @@ def substitute(share_token: str, manager: Annotated[str, Header(alias="X-Game-Ma
 
 
 @app.post("/api/games/{share_token}/rsvp")
-def rsvp(share_token: str, body: RSVP, cookie: accounts.Session = None):
+def rsvp(share_token: str, body: RSVP, cookie: accounts.Session = None,
+         invitation: Annotated[Key | None, Header(alias="X-Match-Invite")] = None):
     with transaction() as connection:
         booking = lock_booking(connection, share_token)
         if booking["status"] != "confirmed" or booking["starts"] <= now():
@@ -699,6 +740,8 @@ def rsvp(share_token: str, body: RSVP, cookie: accounts.Session = None):
         existing = next((row for row in result if equal_secret(body.player_token, row["token"])), None)
         if body.player_token and not existing:
             fail(403, "That player session is invalid.")
+        if is_private(connection, booking) and not existing and not valid_pass(connection, booking, invitation):
+            fail(404, "Private match invitation required.")
         already_in = existing and existing["status"] == "in"
         offered = existing and offers.get(existing["id"], {}).get("expires")
         if body.substitute:
@@ -881,6 +924,28 @@ def confirmed_player(db, booking, viewer, manager):
     if manager:
         return db.scalar(select(players.c.id).where(players.c.booking_id == booking["id"],
                           players.c.organizer == 1, players.c.status == "in"))
+
+
+@app.post("/api/games/{key}/private-invite")
+def private_invite(key: str, manager: ManagerKey = None):
+    with transaction() as db:
+        booking = lock_booking(db, key)
+        managed(db, key, manager)
+        if not is_private(db, booking) or booking["status"] != "confirmed" or booking["starts"] <= now():
+            fail(409, "This match cannot issue invitations.")
+        db.execute(delete(match_passes).where(match_passes.c.booking_id == booking["id"]))
+        value = token()
+        expires = min(now()+86400, booking["starts"])
+        db.execute(insert(match_passes).values(digest=accounts.digest(value), booking_id=booking["id"], expires=expires))
+        return {"code": value, "expires": expires}
+
+
+@app.post("/api/games/{key}/private-invite/revoke", status_code=204)
+def revoke_invite(key: str, manager: ManagerKey = None):
+    with transaction() as db:
+        booking = lock_booking(db, key)
+        managed(db, key, manager)
+        db.execute(delete(match_passes).where(match_passes.c.booking_id == booking["id"]))
 
 
 @app.get("/api/games/{key}/coach")
