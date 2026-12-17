@@ -1,3 +1,5 @@
+import { AdminPage, PrivateInvite, SendCode } from './Production'
+import { useAuthOptions } from './useAuthOptions'
 import { Assistant, Coach, Forecast, Picks } from './Smart'
 import { Calendar, Preferences, Discovery, Skeleton } from './Explore'
 import Invite from './Invite'
@@ -90,6 +92,9 @@ function BookingForm({ slot, onClose }) {
   const [name, setName] = useState(account?.name || '')
   const [phone, setPhone] = useState('')
   const [otp, setOTP] = useState('')
+  const [privateMatch, setPrivateMatch] = useState(false)
+  const [verifiedPhone, setVerifiedPhone] = useState(null)
+  const auth = useAuthOptions()
   const [playing, setPlaying] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -100,10 +105,14 @@ function BookingForm({ slot, onClose }) {
     setBusy(true)
     setError('')
     try {
+      if ((auth.hosted || auth.phone) && verifiedPhone !== phone) {
+        await api('/auth/phone/check', { body: { phone, code: otp } })
+        setVerifiedPhone(phone)
+      }
       const booking = await api('/reservations', {
-        body: { slot_id: slot.id, expected_total: slot.price, name, phone, otp, playing, request_key: requestKey },
+        body: { slot_id: slot.id, expected_total: slot.price, name, phone, otp, playing, private: privateMatch, request_key: requestKey },
       })
-      if (!account) sessionStorage.setItem('manager:' + booking.key, booking.manager)
+      if (!account && !auth?.hosted && !auth?.phone) sessionStorage.setItem('manager:' + booking.key, booking.manager)
       window.location.assign('/game/' + booking.key)
     } catch (problem) {
       setError(problem.message)
@@ -126,12 +135,14 @@ function BookingForm({ slot, onClose }) {
         <label>{t("Mobile number")}<input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel"
           autoComplete="tel-national" pattern="[6-9][0-9]{9}" maxLength={10} placeholder={t("10-digit number")} required/></label>
         <label>{t("Verification code")}<input value={otp} onChange={(e) => setOTP(e.target.value)} inputMode="numeric"
-          autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder="123456" required/></label>
+          autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder={auth && !auth.hosted && !auth.phone ? "123456" : undefined} required/></label>
       </div>
-      <p className="input-help">{t("Try 9000000000 and code")} <strong>123456</strong>{t(". Use fictional details. No SMS is sent.")}</p>
+      {auth?.phone ? <SendCode phone={phone}/> : !auth?.hosted && <p className="input-help">{t("Try 9000000000 and code")} <strong>123456</strong>{t(". Use fictional details. No SMS is sent.")}</p>}
+      {auth?.hosted && !auth?.phone && <p role="status">SMS verification is temporarily unavailable.</p>}
+      <label className="check"><input type="checkbox" checked={privateMatch} onChange={event => setPrivateMatch(event.target.checked)}/> Private match</label>
       <label className="check"><input type="checkbox" checked={playing} onChange={(e) => setPlaying(e.target.checked)}/> {t("Count me as a player")}</label>
       <Notice error>{error}</Notice>
-      <button className="primary" disabled={busy}>{busy ? t("Holding slot…") : t("Hold slot and continue")} <span aria-hidden="true">→</span></button>
+      <button className="primary" disabled={busy || !auth || (auth.hosted && !auth.phone)}>{busy ? t("Holding slot…") : t("Hold slot and continue")} <span aria-hidden="true">→</span></button>
     </form>
   </section>
 }
@@ -204,6 +215,7 @@ function BookPage() {
 }
 
 function GamePage({ gameKey }) {
+  const invitation = new URLSearchParams(window.location.hash.slice(1)).get('invite')
   const invite = new URLSearchParams(window.location.search).get('sub')
   const account = useContext(Account)
   const access = account?.games[gameKey]
@@ -223,6 +235,7 @@ function GamePage({ gameKey }) {
     const headers = {}
     if (manager) headers['X-Game-Manager'] = manager
     if (playerToken) headers['X-Game-Player'] = playerToken
+    if (invitation) headers['X-Match-Invite'] = invitation
     try {
       const latest = await api('/games/' + gameKey, { headers, signal })
       setGame(latest)
@@ -231,7 +244,7 @@ function GamePage({ gameKey }) {
     } catch (problem) {
       if (problem.name !== 'AbortError') setLoadError(problem.message)
     }
-  }, [gameKey, manager, playerToken])
+  }, [gameKey, manager, playerToken, invitation])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -260,6 +273,7 @@ function GamePage({ gameKey }) {
     if (!playerName) { setError(t("Enter your name first.")); return }
     act(async () => {
       const result = await api('/games/' + gameKey + '/rsvp', {
+        headers: invitation ? { 'X-Match-Invite': invitation } : {},
         body: { name: playerName, status, substitute: status === 'in' ? invite : null, player_token: playerToken || game.player_token },
       })
       if (invite) window.history.replaceState(null, '', '/game/' + gameKey)
@@ -348,7 +362,8 @@ function GamePage({ gameKey }) {
             onClick={() => pay(game.player.balance)}>{t("Pay")} {money(game.player.balance)} {game.gateway ? t("in test mode") : t("in demo")}</button>}
           <p className="input-help">{t("Shares update as players RSVP. Any overpayment appears as a credit.")}</p>
         </section>
-        {game.manage && isOpen && <section className="card"><h2>{t("Share the game")}</h2>
+        {game.manage && isOpen && game.private && <PrivateInvite game={game} manager={manager}/>}
+        {game.manage && isOpen && !game.private && <section className="card"><h2>{t("Share the game")}</h2>
           <p className="muted">{t("Send this link to your squad so they can RSVP in their browser.")}</p>
           <Invite game={game}/>
           <input className="share-field" aria-label={t("Game link")} value={publicLink} readOnly onFocus={(e) => e.target.select()}/>
@@ -368,7 +383,7 @@ function GamePage({ gameKey }) {
             <dd>{money(entry.amount)}</dd></div>)}</dl>
       </details>}
       {game.manage && <section className="card roster"><div className="card-heading"><h2>{t("Live roster")}</h2>
-        <a className="secondary" href={whatsapp(t("Football reminder: check your RSVP and outstanding share at") + " " + publicLink)} target="_blank" rel="noreferrer">{t("Share reminder ↗")}</a></div>
+        {!game.private && <a className="secondary" href={whatsapp(t("Football reminder: check your RSVP and outstanding share at") + " " + publicLink)} target="_blank" rel="noreferrer">{t("Share reminder ↗")}</a>}</div>
         {game.roster.length ? <div className="table-wrap"><table><thead><tr><th>{t("Player")}</th><th>{t("RSVP")}</th><th>{t("Share")}</th><th>{t("Paid")}</th><th>{t("Balance")}</th></tr></thead>
           <tbody>{game.roster.map((player, index) => <tr key={index}><td>{player.name}{player.organizer ? " " + t("· Organizer") : ''}</td>
             <td>{player.offer?.expires ? t("Offered") : t(player.status)}</td><td>{money(player.share)}</td><td>{money(player.paid)}</td>
@@ -572,6 +587,7 @@ export default function App() {
 
 function Routes() {
   const account = useContext(Account)
+  if (location.pathname === '/admin') return <Frame><AdminPage/></Frame>
   if (location.pathname === '/profile') return <Frame><Profile account={account}/></Frame>
   const page = window.location.pathname
   if (page === '/demo') return <Frame><Demo/></Frame>

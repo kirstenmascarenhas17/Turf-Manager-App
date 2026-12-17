@@ -61,7 +61,7 @@ export function MatchTools({ game, manager, reload }) {
       {game.substitute ? <div>
         <label>{t("Single-use link · valid up to 15 minutes")}<input readOnly onFocus={(e) => e.target.select()} value={gameURL(game.key) + '?sub=' + game.substitute}/></label>
         <a className="secondary" href={whatsapp(t("One spot open!") + " " + gameURL(game.key) + '?sub=' + game.substitute)}>{t("Find a substitute ↗")}</a>
-      </div> : game.available > 0 && <button disabled={busy} className="secondary" onClick={() => run(async () => {
+      </div> : !game.private && game.available > 0 && <button disabled={busy} className="secondary" onClick={() => run(async () => {
         await api(path + '/substitute', { method: 'POST', headers })
         await reload()
       })}>{t("Create substitute link")}</button>}

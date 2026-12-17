@@ -35,7 +35,8 @@ async function api(path, { body, headers, method, signal } = {}) {
   const data = await response.json()
   if (!response.ok) {
     const message = typeof data.detail === 'string' ? data.detail : data.detail?.[0]?.msg
-    throw Object.assign(new Error(t(message) || 'The request could not be completed.'), { status: response.status })
+    const support = data.request_id ? ' (Reference '+data.request_id+')' : ''
+    throw Object.assign(new Error((t(message) || 'The request could not be completed.') + support), { status: response.status })
   }
   return data
 }

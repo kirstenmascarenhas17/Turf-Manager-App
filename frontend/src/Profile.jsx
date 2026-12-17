@@ -1,3 +1,4 @@
+import { ProviderLogin } from './Production'
 import { t } from './locale'
 import { useState } from 'react'
 import { api } from './shared'
@@ -21,7 +22,7 @@ export default function Profile({ account }) {
     }
   }
 
-  return <section className="account-panel">
+  return <> <ProviderLogin/> <section className="account-panel">
     <div className="player-card">
       <p className="kicker">{account ? '@' + account.username : t("Player account")}</p>
       <h1>{account ? account.name : t("Keep your games together")}</h1>
@@ -55,5 +56,5 @@ export default function Profile({ account }) {
         setRegister(!register)
       }}>{account ? t("Sign out") : register ? t("Already registered? Sign in") : t("Create a player account")}</button>
     </form>
-  </section>
+  </section></>
 }
