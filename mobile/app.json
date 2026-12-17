@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Turf Manager",
+    "slug": "turf-manager-v2",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "ios": { "bundleIdentifier": "com.turfmanager.v2" },
+    "android": { "package": "com.turfmanager.v2" }
+  }
+}

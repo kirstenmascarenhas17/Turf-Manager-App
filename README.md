@@ -132,3 +132,34 @@ To start the demo afresh without touching existing data, set `DATABASE_URL` to a
 The CI workflow rebuilds the schema, checks migration rollback and reapplication, and runs the API suite on PostgreSQL. The browser job uses Playwright to exercise booking, mobile RSVP, checkout, owner sign-in and the reminder log. A successful run attaches the organizer and player WebM recordings as `football-demo`.
 
 For a local recording, install Playwright with `python -m pip install playwright` and `python -m playwright install chromium`. Start `python scripts/demo.py` and run `python scripts/walkthrough.py` in a second terminal. Recordings are written under `walkthrough/`.
+
+## Production release
+
+The Render Blueprint in `render.yaml` defines a Docker web service and paid PostgreSQL. Review the plan in Render before creating resources. Select the `v2` branch. Set `TURF_PUBLIC_ORIGIN` to the exact public HTTPS origin, including the scheme and excluding routes. The container runs the PostgreSQL migrations before starting and Render checks `/api/ready`. Secure cookies, verified phone booking and write limits apply in hosted mode. Checkout remains a demo or test checkout under the existing configuration.
+
+Configure the following values through your hosting provider's secret settings.
+
+| Setting | Use |
+| --- | --- |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SID` | Twilio Verify SMS for Indian mobile numbers. Configure six-digit verification and enable India in the Twilio account. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | A Google OAuth web application with the exact callback `<public-origin>/api/auth/google/callback`. |
+| `TURF_ADMIN_EMAILS` | Comma-separated existing owner account emails allowed to use `/admin`. Provision the owner first with `backend/owners.py`. |
+| `FORWARDED_ALLOW_IPS` | Trusted reverse proxy addresses for Uvicorn when the deployment needs per-client IP limits. Configure only known proxy addresses. |
+
+A verified phone can be attached to an existing signed-in profile. Previously linked numbers sign into their existing profile. Google uses the provider's stable subject. Private bookings use a separate invitation which expires after at most 24 hours. Rotating or revoking it prevents further joins using the old link. Existing player sessions continue to work. Server failures generate a request reference and log a sanitized error type. Authorized administrators can see recent errors and aggregate venue bookings.
+
+### Backups and recovery
+
+Render paid PostgreSQL provides managed point-in-time recovery. The repository also includes a PostgreSQL custom archive command for separate off-host storage. Schedule it daily on a trusted host with a PostgreSQL client compatible with the database, standard libpq connection variables and protected storage. Store the credentials in the host's secret store or a protected PostgreSQL password file. Restrict read access to the archive, apply your retention policy and keep a copy outside the database host.
+
+```sh
+umask 077
+python scripts/database_backup.py backup /path/to/protected-storage
+python scripts/database_backup.py verify /path/to/protected-storage/turf-TIMESTAMP.dump turf_restore_drill
+```
+
+The verification command creates a new temporary database, restores the archive, queries the schema version and critical tables, and drops only that newly created database. Use an isolated recovery instance for production drills. GitHub Actions runs a weekly restore drill using disposable test data. Check the workflow result after pushing the branch.
+
+### Android and iOS
+
+The `mobile` directory contains a React Native / Expo companion. Set `EXPO_PUBLIC_TURF_ORIGIN` to the V2 HTTPS origin and install the Expo dependencies from that directory. Use `npm run android` with the Android SDK or `npm run ios` on macOS with Xcode. The app reads live venue availability directly from V2. It opens bookings, checkout, profile and match history in the system browser so those flows use the existing web session and OAuth setup. Update the application identifiers for your organization before signing a release. Test Android and iOS builds and submit them through your store accounts if distribution is required.

@@ -1,0 +1,32 @@
+# Deploy from the V2 repository after connecting an authorized Render account.
+databases:
+  - name: turf-v2-db
+    databaseName: turf
+    user: turf
+    plan: basic-256mb
+services:
+  - type: web
+    name: turf-manager-v2
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/ready
+    autoDeployTrigger: "off"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: turf-v2-db
+          property: connectionString
+      - key: TURF_PUBLIC_ORIGIN
+        sync: false
+      - key: TURF_ADMIN_EMAILS
+        sync: false
+      - key: TWILIO_ACCOUNT_SID
+        sync: false
+      - key: TWILIO_AUTH_TOKEN
+        sync: false
+      - key: TWILIO_VERIFY_SID
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
